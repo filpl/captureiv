@@ -414,9 +414,9 @@ html{scroll-padding-top:88px}body{background:var(--paper);color:var(--ink);backg
 .capture-hud b{color:#7fb0ff !important}
 .civ-logo{display:inline-flex !important;flex-direction:column !important;align-items:flex-start !important;gap:0 !important;width:auto !important;height:auto !important;margin:0 !important;padding:0 !important;border:0 !important;border-radius:0 !important;background:none !important;box-shadow:none !important;font:800 23px/1 Manrope,'Plus Jakarta Sans',Inter,system-ui,-apple-system,'Segoe UI',sans-serif;letter-spacing:-.035em !important;text-transform:none !important;white-space:nowrap !important;color:#0b1530}
 .civ-logo .civ-row{display:inline-flex !important;align-items:center !important;gap:.07em !important;height:auto !important;padding:0 !important;border:0 !important;background:none !important;font:inherit !important;letter-spacing:inherit !important;color:inherit !important}
-.civ-logo .civ-mark{flex:none !important;display:block !important;width:.78em !important;height:.75em !important;margin:0 !important;fill:#1f7bff;transform:translateY(.04em)}
+.civ-logo .civ-mark{flex:none !important;display:block !important;width:.78em !important;height:.75em !important;margin:0 -2px 0 0 !important;fill:#1f7bff;transform:translateY(.04em)}
 .civ-logo .civ-word{display:inline !important;height:auto !important;padding:0 !important;border:0 !important;background:none !important;font:inherit !important;letter-spacing:inherit !important;color:inherit !important}
-.civ-logo .civ-word b{display:inline !important;color:#1f7bff !important;font:inherit !important;border:0 !important;margin:0 !important;padding:0 !important}
+.civ-logo .civ-word b{display:inline !important;color:#1f7bff !important;font:inherit !important;border:0 !important;margin:0 0 0 -1px !important;padding:0 !important}
 .civ-logo .civ-sr{position:absolute !important;width:1px !important;height:1px !important;padding:0 !important;margin:-1px !important;overflow:hidden !important;clip:rect(0 0 0 0) !important;white-space:nowrap !important;border:0 !important}
 .footer .civ-logo{color:#fff}
 .footer .civ-logo .civ-mark{fill:#2f8cff}
