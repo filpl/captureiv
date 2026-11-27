@@ -1352,9 +1352,15 @@ def subscription_retrieval_deadline(subscription):
     return ended_at + timedelta(days=90)
 
 
+# Pages and assets anyone may load, whatever the state of their workspace: the
+# stylesheets/scripts/fonts every page needs and the legal pages checkout links to.
+BILLING_GATE_OPEN_ENDPOINTS = {"logout", "static", "legal_index", "legal_page", "api_health"}
+
+
 @app.before_request
 def enforce_workspace_billing_window():
-    if not has_request_context() or not current_user.is_authenticated or request.endpoint == "logout":
+    if (not has_request_context() or not current_user.is_authenticated
+            or request.endpoint in BILLING_GATE_OPEN_ENDPOINTS):
         return
     # Platform staff administer paying companies without owning a subscription.
     if current_user.platform_owner and current_user.active:

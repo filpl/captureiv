@@ -1488,6 +1488,38 @@ class TenantIsolationTests(unittest.TestCase):
             portal.db.session.get(portal.SubscriptionPlan, plan_id).stripe_monthly_price_id = price
             portal.db.session.commit()
 
+    def test_unpaid_account_checkout_page_loads_styles_without_signing_out(self):
+        with portal.app.app_context():
+            plan = portal.SubscriptionPlan.query.filter_by(name="Basic").first()
+            company = portal.Company(name="Unpaid Co", status="pending", storage_limit_bytes=plan.storage_limit_bytes)
+            user = portal.User(username="unpaid@example.test", email="unpaid@example.test", email_verified=True,
+                               name="Unpaid", active=False)
+            user.set_password("test-password-123")
+            portal.db.session.add_all([company, user]); portal.db.session.flush()
+            portal.db.session.add(portal.CompanyMembership(company_id=company.id, user_id=user.id,
+                                                           role="company_admin", status="verified_pending_billing"))
+            subscription = portal.CompanySubscription(company_id=company.id, plan_id=plan.id, status="pending",
+                                                      billing_interval="monthly")
+            portal.db.session.add(subscription); portal.db.session.commit()
+            subscription_id = subscription.id
+        client = portal.app.test_client()
+        page = client.get("/login")
+        csrf = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
+        signed_in = client.post("/login", data={"_csrf": csrf, "username": "unpaid@example.test",
+                                                 "password": "test-password-123"})
+        self.assertIn(f"/account/checkout/{subscription_id}", signed_in.headers["Location"])
+        review = client.get(f"/account/checkout/{subscription_id}")
+        self.assertEqual(review.status_code, 200)
+        styles = re.findall(rb'href="(/static/[^"?]+\.css)', review.data)
+        self.assertTrue(styles)
+        for path in styles:
+            self.assertEqual(client.get(path.decode()).status_code, 200, path)
+        self.assertEqual(client.get("/legal/terms").status_code, 200)
+        # Still signed in: the checkout page opens again instead of the login page.
+        self.assertEqual(client.get(f"/account/checkout/{subscription_id}").status_code, 200)
+        # Everything else in the workspace stays closed until payment.
+        self.assertEqual(client.get("/dashboard").status_code, 302)
+
     def test_signup_code_locks_after_five_wrong_tries(self):
         client = portal.app.test_client()
         page = client.get("/register?plan=basic")
