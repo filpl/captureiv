@@ -7,14 +7,15 @@ const config=JSON.parse(fs.readFileSync('site.config.json','utf8'));
 const loginURL=process.env.PLATFORM_LOGIN_URL || config.platformLoginUrl;
 const signupURL=process.env.PLATFORM_SIGNUP_URL || config.platformSignupUrl;
 const enterpriseURL=process.env.PLATFORM_ENTERPRISE_URL || config.platformEnterpriseUrl;
+const demoURL=process.env.PLATFORM_DEMO_URL || config.platformDemoUrl || 'https://app.captureiv.com/demo';
 function validatePlatformURL(value,label){const parsed=new URL(value,'https://construct.example');if(!((value.startsWith('/')&&!value.startsWith('//'))||parsed.protocol==='https:'||parsed.protocol==='http:'&&['localhost','127.0.0.1','[::1]'].includes(parsed.hostname)))throw Error(`Use an HTTPS ${label} URL or a same-origin path.`);return value.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-const htmlURL=validatePlatformURL(loginURL,'login'),htmlSignupURL=validatePlatformURL(signupURL,'signup'),htmlEnterpriseURL=validatePlatformURL(enterpriseURL,'enterprise request');
+const htmlURL=validatePlatformURL(loginURL,'login'),htmlSignupURL=validatePlatformURL(signupURL,'signup'),htmlEnterpriseURL=validatePlatformURL(enterpriseURL,'enterprise request'),htmlDemoURL=validatePlatformURL(demoURL,'live demo');
 const assets={};const types={'.html':'text/html; charset=utf-8','.css':'text/css; charset=utf-8','.js':'text/javascript; charset=utf-8','.svg':'image/svg+xml','.jpg':'image/jpeg','.png':'image/png'};
 const versions=Object.fromEntries(['site.css','site.js'].map(file=>[file,createHash('sha256').update(fs.readFileSync(path.join(web,file))).digest('hex').slice(0,12)]));
 for(const file of fs.readdirSync(web)){
  const type=types[path.extname(file)];if(!type)continue;
  let bytes=fs.readFileSync(path.join(web,file));
- if(file.endsWith('.html')){let html=bytes.toString('utf8').replaceAll('{{PLATFORM_LOGIN_URL}}',htmlURL).replaceAll('{{PLATFORM_SIGNUP_URL}}',htmlSignupURL).replaceAll('{{PLATFORM_ENTERPRISE_URL}}',htmlEnterpriseURL);html=html.replace('<head>','<head><meta name="application-name" content="Capture IV"><meta property="og:site_name" content="Capture IV">');for(const [asset,hash] of Object.entries(versions))html=html.replaceAll('"/'+asset+'"','"/'+asset+'?v='+hash+'"');bytes=Buffer.from(html)}
+ if(file.endsWith('.html')){let html=bytes.toString('utf8').replaceAll('{{PLATFORM_LOGIN_URL}}',htmlURL).replaceAll('{{PLATFORM_SIGNUP_URL}}',htmlSignupURL).replaceAll('{{PLATFORM_ENTERPRISE_URL}}',htmlEnterpriseURL).replaceAll('{{PLATFORM_DEMO_URL}}',htmlDemoURL);html=html.replace('<head>','<head><meta name="application-name" content="Capture IV"><meta property="og:site_name" content="Capture IV">');for(const [asset,hash] of Object.entries(versions))html=html.replaceAll('"/'+asset+'"','"/'+asset+'?v='+hash+'"');bytes=Buffer.from(html)}
  assets['/'+file]={type,base64:bytes.toString('base64')};
 }
 const contactSource=fs.readFileSync('worker/contact.js','utf8').replace('export async function contact','async function contact');

@@ -15,6 +15,7 @@ const urls = {
   '{{PLATFORM_LOGIN_URL}}': process.env.PLATFORM_LOGIN_URL || config.platformLoginUrl,
   '{{PLATFORM_SIGNUP_URL}}': process.env.PLATFORM_SIGNUP_URL || config.platformSignupUrl,
   '{{PLATFORM_ENTERPRISE_URL}}': process.env.PLATFORM_ENTERPRISE_URL || config.platformEnterpriseUrl,
+  '{{PLATFORM_DEMO_URL}}': process.env.PLATFORM_DEMO_URL || config.platformDemoUrl || 'https://app.captureiv.com/demo',
 };
 for (const [key, value] of Object.entries(urls)) {
   const parsed = new URL(value, 'https://construct.example');
