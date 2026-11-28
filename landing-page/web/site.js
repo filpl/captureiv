@@ -132,9 +132,10 @@ document.querySelectorAll('.home-action-sound').forEach(b=>{const v=document.get
 // (no layout shift), screen readers get the whole sentence, and reduced-motion users see it at once.
 (()=>{const h=document.querySelector('[data-typewriter]');if(!h||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
 const original=h.innerHTML,sr=document.createElement('span'),live=document.createElement('span'),caret=document.createElement('span');
-sr.className='tw-sr';sr.textContent=h.textContent;live.setAttribute('aria-hidden','true');caret.className='tw-caret';caret.setAttribute('aria-hidden','true');
-const chars=[];h.childNodes.forEach(n=>{if(n.nodeName==='BR'){live.append(document.createElement('br'));chars.push(null);return}
-for(const c of n.textContent){const s=document.createElement('span');s.className='tw-ch';s.textContent=c;live.append(s);chars.push(s)}});
+sr.className='tw-sr';const plain=h.cloneNode(true);plain.querySelectorAll('br').forEach(b=>b.replaceWith(' '));sr.textContent=plain.textContent;live.setAttribute('aria-hidden','true');caret.className='tw-caret';caret.setAttribute('aria-hidden','true');
+const chars=[];const build=(from,into)=>from.childNodes.forEach(n=>{if(n.nodeName==='BR'){into.append(document.createElement('br'));chars.push(null);return}
+if(n.nodeType===1){const copy=n.cloneNode(false);into.append(copy);build(n,copy);return}
+for(const c of n.textContent){const s=document.createElement('span');s.className='tw-ch';s.textContent=c;into.append(s);chars.push(s)}});build(h,live);
 h.replaceChildren(sr,live);h.classList.add('tw-on');live.prepend(caret);
 let i=0;const step=()=>{if(i>=chars.length){caret.classList.add('tw-done');setTimeout(()=>{h.classList.remove('tw-on');h.innerHTML=original},1800);return}
 const c=chars[i++];if(c){c.classList.add('tw-shown');c.after(caret)}setTimeout(step,c?(c.textContent===' '?70:42+Math.random()*38):260)};
