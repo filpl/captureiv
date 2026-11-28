@@ -555,3 +555,7 @@ h1 em,.hero h1 em{color:#1f7bff !important}
 .tw-caret{display:inline-block;width:.06em;height:.9em;margin-left:.04em;margin-right:-.1em;vertical-align:-.08em;background:#1f7bff;border-radius:2px;animation:tw-blink 1s steps(1) infinite}
 .tw-caret.tw-done{animation:tw-blink 1s steps(1) infinite,tw-fade .5s ease 1.3s forwards}
 @keyframes tw-blink{50%{opacity:0}}@keyframes tw-fade{to{opacity:0}}
+/* Product screenshot windows: a fuller fade-and-rise as they scroll into view */
+.capture-shot.motion-reveal,.software-preview.motion-reveal{transform:translateY(40px) scale(.97);filter:blur(4px);transition-duration:.95s;transition-delay:80ms}
+.capture-shot.motion-reveal.is-visible,.software-preview.motion-reveal.is-visible{transform:none;filter:none}
+@media(max-width:600px){.capture-shot.motion-reveal,.software-preview.motion-reveal{transform:translateY(24px);filter:none;transition-duration:.6s}}

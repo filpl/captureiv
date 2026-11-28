@@ -39,7 +39,7 @@ if(siteHeader){
 }
 
 // Reveal page sections and content cards softly as they enter the viewport.
-const revealTargets=document.querySelectorAll('.page-intro,.compact-section > article,.section,.workflow,.statement,.viewer-demo-copy,.viewer-demo,.platform-viewer-showcase,.software-story,.feature-showcase,.feature-card,.page-end,.cta,.client-card,.price-card,.package-card,.capability,.audience,.two-column > article');
+const revealTargets=document.querySelectorAll('.page-intro,.compact-section > article,.section,.workflow,.statement,.viewer-demo-copy,.viewer-demo,.platform-viewer-showcase,.software-story,.feature-showcase,.feature-card,.page-end,.cta,.client-card,.price-card,.package-card,.capability,.audience,.two-column > article,.capture-shot,.software-preview');
 const reducePageMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 if(revealTargets.length&&!reducePageMotion&&'IntersectionObserver'in window){
  const revealObserver=new IntersectionObserver(entries=>entries.forEach(entry=>{if(entry.isIntersecting){entry.target.classList.add('is-visible');revealObserver.unobserve(entry.target)}}),{threshold:.08,rootMargin:'0px 0px -5% 0px'});
