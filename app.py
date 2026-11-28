@@ -2708,6 +2708,65 @@ def index():
     return redirect(app.config.get("MARKETING_SITE_URL") or "https://captureiv.com")
 
 
+# Public "Try live demo": one sample project anyone can open without a code.
+PUBLIC_DEMO_COMPANY = "Capture IV Live Demo"
+PUBLIC_DEMO_PROJECT = "Riverside Commons"
+
+
+PUBLIC_DEMO_OWNER_EMAIL = "live-demo@captureiv.invalid"
+
+
+def public_demo_company():
+    """The seeded live-demo company: is_demo, and its only member is the seed's disabled demo account."""
+    owner = User.query.filter_by(username=PUBLIC_DEMO_OWNER_EMAIL).first()
+    if not owner:
+        return None
+    membership = CompanyMembership.query.filter_by(user_id=owner.id).first()
+    company = db.session.get(Company, membership.company_id) if membership else None
+    if (not company or not company.is_demo or company.name != PUBLIC_DEMO_COMPANY
+            or CompanyMembership.query.filter_by(company_id=company.id).count() != 1):
+        return None
+    return company
+
+
+def public_demo_access():
+    company = public_demo_company()
+    if not company or company.status != "active":
+        return None
+    access = ProjectAccess.query.filter_by(company_id=company.id, project=PUBLIC_DEMO_PROJECT).first()
+    return access if viewer_access_active(access) else None
+
+
+def is_public_demo(access):
+    demo = public_demo_access()
+    return bool(demo and access and demo.id == access.id)
+
+
+@app.route("/demo", methods=["GET", "POST"])
+def public_demo():
+    """Open the sample project in the read-only client viewer; no account or code needed."""
+    g.allow_public_viewer_scope = True
+    access = public_demo_access()
+    if not access:
+        flash("The live demo is being refreshed. Please try again shortly.", "info")
+        return redirect(url_for("login"))
+    # This browser keeps one unlocked client share. If another one is open, switching is a
+    # deliberate button press (a POST with the CSRF token), never a link from another site.
+    other = (ProjectAccess.query.filter_by(share_token=session.get("viewer_token")).first()
+             if session.get("viewer_token") else None)
+    if (request.method == "GET" and other and other.id != access.id and viewer_access_active(other)
+            and session.get("viewer_code") == other.code):
+        return render_template("demo_switch.html")
+    session["viewer_code"] = access.code
+    session["viewer_token"] = access.share_token
+    latest = (Flight.query.filter_by(company_id=access.company_id, project=access.project)
+              .order_by(Flight.date.desc()).first())
+    args = {"token": access.share_token, "tab": "map"}
+    if latest:
+        args["date"] = latest.date.isoformat()
+    return redirect(url_for("shared_project", **args))
+
+
 @app.route("/share/<token>", methods=["GET", "POST"])
 def shared_project(token):
     g.allow_public_viewer_scope = True
@@ -2972,6 +3031,7 @@ def render_project_view(access):
         return redirect(url_for("shared_project", token=token,
                                 tab=("map" if "map" in permissions else sorted(permissions)[0])))
     return render_template("project_view.html", project=access.project, code=access.access_keyword or access.code, share_token=token,
+                           public_demo=is_public_demo(access),
                            flights=flights, day_flights=day_flights, dates=dates, docs=docs,
                            media_areas=sorted({f.area for f in flights if f.area}),
                            selected_date=selected_date, selected_flight=selected_flight, tab=tab,
@@ -4293,7 +4353,7 @@ def create_demo_workspace():
             or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", admin_email)):
         flash("Enter the demo company, project, and a valid company-admin email.", "error")
         return redirect(url_for("platform_owner_dashboard"))
-    if Company.query.filter_by(name=company_name).first():
+    if Company.query.filter_by(name=company_name).first() or company_name.casefold() == PUBLIC_DEMO_COMPANY.casefold():
         flash("A company with that name already exists. Choose a distinct demo name or review the existing workspace.", "error")
         return redirect(url_for("platform_owner_dashboard"))
     if User.query.filter(or_(User.username == admin_email, User.email == admin_email)).first():
@@ -4924,6 +4984,31 @@ def flight_view(flight_id):
     return render_template("flight.html", flight=flight)
 
 
+def viewer_file_records(safe, viewer_code, require_token=False):
+    """Files a client share unlocked in this browser may open: only that project's own records."""
+    g.allow_public_viewer_scope = True
+    access = ProjectAccess.query.filter_by(code=viewer_code).first() if viewer_code else None
+    if not viewer_access_active(access) or (require_token and session.get("viewer_token") != access.share_token):
+        abort(403)
+    flight_record = Flight.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
+    document_record = ProjectFile.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
+    map_record = ProjectSiteMap.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
+    photo_record = ProjectPhotoReference.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
+    pinned_photo_record = ProjectPinnedPhoto.query.filter_by(filename=safe, project=access.project,
+                                                              company_id=access.company_id).first()
+    if not any((flight_record, document_record, map_record, photo_record, pinned_photo_record)):
+        abort(403)
+    if flight_record and not company_feature_enabled("flight_scans", access.company_id):
+        abort(403)
+    if document_record:
+        abort(403)
+    if map_record and not company_feature_enabled("site_maps", access.company_id):
+        abort(403)
+    if any((photo_record, pinned_photo_record)) and not company_feature_enabled("photos", access.company_id):
+        abort(403)
+    return flight_record, document_record, map_record, photo_record, pinned_photo_record
+
+
 @app.get("/files/<path:filename>")
 def protected_file(filename):
     # Never allow traversal; only serve files in our upload directory. Public
@@ -4938,6 +5023,12 @@ def protected_file(filename):
         photo_record = ProjectPhotoReference.query.filter_by(filename=safe).first()
         pinned_photo_record = ProjectPinnedPhoto.query.filter_by(filename=safe).first()
         media_record = MediaVideo.query.filter_by(filename=safe).first()
+        if (not any((flight_record, document_record, map_record, photo_record, pinned_photo_record, media_record))
+                and viewer_code and session.get("viewer_token")):
+            # A signed-in person viewing a client share of another company (for example the
+            # live demo) gets exactly what an anonymous viewer of that share would get.
+            flight_record, document_record, map_record, photo_record, pinned_photo_record = \
+                viewer_file_records(safe, viewer_code, require_token=True)
         if not any((flight_record, document_record, map_record, photo_record, pinned_photo_record, media_record)):
             abort(404)
         if flight_record and not company_feature_enabled("flight_scans", flight_record.company_id):
@@ -4951,26 +5042,8 @@ def protected_file(filename):
         if pinned_photo_record and not company_feature_enabled("photos", pinned_photo_record.company_id):
             abort(403)
     else:
-        g.allow_public_viewer_scope = True
-        access = ProjectAccess.query.filter_by(code=viewer_code).first() if viewer_code else None
-        if not viewer_access_active(access):
-            abort(403)
-        flight_record = Flight.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
-        document_record = ProjectFile.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
-        map_record = ProjectSiteMap.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
-        photo_record = ProjectPhotoReference.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
-        pinned_photo_record = ProjectPinnedPhoto.query.filter_by(filename=safe, project=access.project,
-                                                                  company_id=access.company_id).first()
-        if not any((flight_record, document_record, map_record, photo_record, pinned_photo_record)):
-            abort(403)
-        if flight_record and not company_feature_enabled("flight_scans", access.company_id):
-            abort(403)
-        if document_record:
-            abort(403)
-        if map_record and not company_feature_enabled("site_maps", access.company_id):
-            abort(403)
-        if any((photo_record, pinned_photo_record)) and not company_feature_enabled("photos", access.company_id):
-            abort(403)
+        flight_record, document_record, map_record, photo_record, pinned_photo_record = \
+            viewer_file_records(safe, viewer_code)
     path = UPLOAD_DIR / safe
     if not is_r2_filename(safe) and (not path.exists() or not path.is_file()):
         abort(404)
@@ -6777,6 +6850,166 @@ def init_db_command():
             print(f"Database busy (attempt {attempt}/{attempts}); retrying migrations shortly.")
             time.sleep(min(30, 2 * attempt))
     print("Database initialization complete.")
+
+
+PUBLIC_DEMO_ROUTES = (
+    # (name, label, route direction, flight direction code, asset stem, points as image fractions x,y)
+    # Kept near the middle of the image: the viewer fills the map with it, trimming its edges (top/bottom on
+    # wide screens, left/right on phones), so each route starts where every screen can see it.
+    ("North elevation sweep", "N1", "West → East", "W-E", "north",
+     [(0.36, 0.3), (0.52, 0.27), (0.68, 0.29), (0.86, 0.32)]),
+    ("West–east site pass", "W2", "West → East", "W-E", "westeast",
+     [(0.34, 0.56), (0.48, 0.5), (0.62, 0.58), (0.76, 0.51), (0.9, 0.55)]),
+    ("Overhead progress orbit", "O3", "Custom path", "Custom", "overhead",
+     [(0.38, 0.38), (0.64, 0.38), (0.7, 0.66), (0.42, 0.7), (0.33, 0.52), (0.38, 0.38)]),
+)
+PUBLIC_DEMO_DATES = (date(2026, 11, 6), date(2026, 11, 13), date(2026, 11, 20))
+PUBLIC_DEMO_BOUNDS = ((40.27314, -76.88930), (40.27566, -76.88490))  # south-west, north-east
+
+
+def _public_demo_asset(source, name, workdir):
+    """Copy a demo asset from a local directory or an https base URL into workdir."""
+    target = Path(workdir) / name
+    if source.startswith("https://"):
+        with urlopen(URLRequest(f"{source.rstrip('/')}/{name}", headers={"User-Agent": "CaptureIV-demo-seed"}),
+                     timeout=60) as response, open(target, "wb") as handle:
+            handle.write(response.read())
+    else:
+        target.write_bytes((Path(source) / name).read_bytes())
+    return target
+
+
+def _store_public_demo_file(company_id, path, original):
+    """Store a seed file the same way uploads are stored (private R2 when configured)."""
+    filename = unique_filename(original)
+    destination = UPLOAD_DIR / filename
+    destination.write_bytes(Path(path).read_bytes())
+    try:
+        size, checksum = destination.stat().st_size, sha256_file(destination)
+        if cloud_storage_enabled():
+            object_key = f"companies/{company_id}/{filename}"
+            R2Storage().upload_file(destination, object_key,
+                                    mimetypes.guess_type(original)[0] or "application/octet-stream")
+            destination.unlink(missing_ok=True)
+            filename = R2_FILENAME_PREFIX + object_key
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    return filename, size, checksum
+
+
+@app.cli.command("seed-public-demo")
+@click.option("--source", required=True, help="Directory or https base URL holding demo-site.jpg and demo-<route>-<n>.mp4")
+@click.option("--reset", is_flag=True, help="Replace the existing live-demo content (the demo stays online until the swap).")
+def seed_public_demo(source, reset):
+    """Create or refresh the public live-demo project behind /demo. Never touches other companies."""
+    import tempfile
+    company = public_demo_company()
+    named = Company.query.filter_by(name=PUBLIC_DEMO_COMPANY).all()
+    if not company and named:
+        raise click.ClickException("A company that isn't the seeded live demo already uses its name; nothing changed.")
+    if company and not reset:
+        click.echo("Live demo already exists; use --reset to refresh it.")
+        return
+    with tempfile.TemporaryDirectory() as workdir:
+        # 1. Fetch every asset before touching the database or storage.
+        site = _public_demo_asset(source, "demo-site.jpg", workdir)
+        clips = {(number, stem): _public_demo_asset(source, f"demo-{stem}-{number}.mp4", workdir)
+                 for number in range(1, len(PUBLIC_DEMO_DATES) + 1) for *_, stem, _ in PUBLIC_DEMO_ROUTES}
+        stored = []
+        old_files = []
+        try:
+            if not company:
+                plan = SubscriptionPlan.query.filter_by(name="Demo - Non-billable").first()
+                if not plan:
+                    plan = SubscriptionPlan(name="Demo - Non-billable", monthly_amount_cents=0, project_limit=1,
+                                            employee_limit=2, storage_limit_bytes=1024 ** 3, active=False,
+                                            custom_pricing=True,
+                                            description="Private demonstration workspace. No Stripe customer, subscription, or payment is created.",
+                                            features_json=json.dumps(list(DEFAULT_PLAN_FEATURES), separators=(",", ":")))
+                    db.session.add(plan)
+                    db.session.flush()
+                company = Company(name=PUBLIC_DEMO_COMPANY, status="active", is_demo=True,
+                                  storage_limit_bytes=1024 ** 3, project_limit=1, employee_limit=2)
+                db.session.add(company)
+                db.session.flush()
+                db.session.add(CompanySubscription(company_id=company.id, plan_id=plan.id, status="trialing",
+                                                   billing_interval="monthly", current_period_start=now_utc()))
+                owner = User.query.filter_by(username=PUBLIC_DEMO_OWNER_EMAIL).first()
+                if owner:
+                    raise click.ClickException("The live-demo account belongs to another company; nothing changed.")
+                owner = User(username=PUBLIC_DEMO_OWNER_EMAIL, email=PUBLIC_DEMO_OWNER_EMAIL,
+                             name="Capture IV demo team", email_verified=False, active=False)
+                owner.set_password(secrets.token_urlsafe(40))  # never used: the account can't sign in
+                db.session.add(owner)
+                db.session.flush()
+                db.session.add(CompanyMembership(company_id=company.id, user_id=owner.id,
+                                                 role="company_admin", status="disabled"))
+            owner = User.query.filter_by(username=PUBLIC_DEMO_OWNER_EMAIL).one()
+            # 2. Rows to replace, collected before the new ones are added.
+            replaced = [row for model in (ProjectFlightPath, Flight, ProjectSiteMap, ProjectSiteSetup)
+                        for row in model.query.filter_by(company_id=company.id).all()]
+            old_files = [row.filename for row in replaced if getattr(row, "filename", None)]
+            for row in replaced:
+                db.session.delete(row)
+            db.session.flush()
+            # 3. Store the new files and add the new rows.
+            (south, west), (north, east) = PUBLIC_DEMO_BOUNDS
+            to_latlng = lambda x, y: [round(north - y * (north - south), 6), round(west + x * (east - west), 6)]
+            filename, size, _ = _store_public_demo_file(company.id, site, "riverside-commons-site.jpg")
+            stored.append(filename)
+            db.session.add(ProjectSiteMap(company_id=company.id, project=PUBLIC_DEMO_PROJECT, filename=filename,
+                                          original_filename="riverside-commons-site.jpg", file_size=size))
+            db.session.add(ProjectSiteSetup(company_id=company.id, project=PUBLIC_DEMO_PROJECT, module="image",
+                                            center_lat=(north + south) / 2, center_lng=(east + west) / 2, zoom=17,
+                                            locked=True, image_bounds_json=json.dumps([[south, west], [north, east]])))
+            for number, flown in enumerate(PUBLIC_DEMO_DATES, start=1):
+                for name, label, route_direction, code, stem, points in PUBLIC_DEMO_ROUTES:
+                    original = f"{stem}-{flown:%Y%m%d}.mp4"
+                    filename, size, checksum = _store_public_demo_file(company.id, clips[(number, stem)], original)
+                    stored.append(filename)
+                    flight = Flight(company_id=company.id, flight_id=f"DEMO-{flown:%Y%m%d}-{label}", date=flown,
+                                    direction=code, title=name, filename=filename, original_filename=original,
+                                    file_size=size, uploaded_by=owner.id, project=PUBLIC_DEMO_PROJECT,
+                                    area="Riverside Commons", tags=json.dumps(["Sample"]),
+                                    checksum_sha256=checksum, status="ready", duration="0:20")
+                    db.session.add(flight)
+                    db.session.flush()
+                    db.session.add(ProjectFlightPath(company_id=company.id, project=PUBLIC_DEMO_PROJECT, date=flown,
+                                                     name=name, label=label, direction=route_direction,
+                                                     points=json.dumps([to_latlng(x, y) for x, y in points]),
+                                                     flight_id=flight.id))
+            # The share keeps its link and code across refreshes.
+            access = ProjectAccess.query.filter_by(company_id=company.id, project=PUBLIC_DEMO_PROJECT).first()
+            if not access:
+                code = next((c for c in ("DEMO", *(secrets.token_hex(2).upper() for _ in range(50)))
+                             if not ProjectAccess.query.filter_by(code=c).first()), None)
+                if not code:
+                    raise click.ClickException("Could not allocate a code for the live demo.")
+                access = ProjectAccess(company_id=company.id, project=PUBLIC_DEMO_PROJECT, code=code,
+                                       share_token=secrets.token_urlsafe(32))
+                db.session.add(access)
+            access.access_keyword, access.access_mode = access.access_keyword or secrets.token_urlsafe(18), "code"
+            access.allow_overview, access.allow_media, access.allow_documents = False, True, False
+            access.allow_flight_scans, access.allow_walkthrough = True, False
+            access.expires_at, access.revoked_at, access.code_attempts = None, None, 0
+            # 4. One commit swaps old content for new; the demo is never half-built.
+            db.session.commit()
+        except BaseException:
+            db.session.rollback()
+            for filename in stored:
+                try:
+                    delete_stored_file(filename)
+                except Exception:
+                    app.logger.exception("Could not remove a live-demo file after a failed seed")
+            raise
+    for filename in old_files:
+        try:
+            delete_stored_file(filename)
+        except Exception:
+            app.logger.exception("Could not remove a replaced live-demo file")
+    click.echo(f"Live demo ready: {len(PUBLIC_DEMO_DATES) * len(PUBLIC_DEMO_ROUTES)} flights. "
+               f"Open {(app.config.get('PUBLIC_APP_URL') or '').rstrip('/')}/demo")
 
 
 @app.cli.command("configure-basic-billing")

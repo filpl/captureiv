@@ -1520,6 +1520,176 @@ class TenantIsolationTests(unittest.TestCase):
         # Everything else in the workspace stays closed until payment.
         self.assertEqual(client.get("/dashboard").status_code, 302)
 
+    def test_public_live_demo_opens_without_a_code_and_stays_read_only(self):
+        import tempfile
+        client = portal.app.test_client()
+        missing = client.get("/demo")
+        self.assertEqual(missing.status_code, 302)
+        self.assertIn("/login", missing.headers["Location"])
+        self.addCleanup(self._cleanup_demo_files)
+        with tempfile.TemporaryDirectory() as assets:
+            Path(assets, "demo-site.jpg").write_bytes(b"\xff\xd8\xff\xe0 demo image")
+            for stem in ("north", "westeast", "overhead"):
+                for number in (1, 2, 3):
+                    Path(assets, f"demo-{stem}-{number}.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42 demo")
+            runner = portal.app.test_cli_runner()
+            first = runner.invoke(args=["seed-public-demo", "--source", assets])
+            self.assertEqual(first.exit_code, 0, first.output)
+            again = runner.invoke(args=["seed-public-demo", "--source", assets])
+            self.assertIn("already exists", again.output)
+            rebuilt = runner.invoke(args=["seed-public-demo", "--source", assets, "--reset"])
+            self.assertEqual(rebuilt.exit_code, 0, rebuilt.output)
+        with portal.app.app_context():
+            company = portal.Company.query.filter_by(name=portal.PUBLIC_DEMO_COMPANY).one()
+            self.assertTrue(company.is_demo)
+            self.assertEqual(portal.Flight.query.filter_by(company_id=company.id).count(), 9)
+            self.assertEqual(portal.ProjectFlightPath.query.filter_by(company_id=company.id).count(), 9)
+            self.assertEqual(portal.ProjectAccess.query.filter_by(company_id=company.id).count(), 1)
+            other_token = portal.ProjectAccess.query.filter_by(code="BBBB").one().share_token
+        opened = client.get("/demo")
+        self.assertEqual(opened.status_code, 302)
+        self.assertIn("/share/", opened.headers["Location"])
+        self.assertIn("date=2026-11-20", opened.headers["Location"])
+        page = client.get(opened.headers["Location"])
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Live demo", page.data)
+        self.assertIn(b"/demo", page.data)                 # share box hands out the demo link
+        self.assertNotIn(b'id="share-code"', page.data)    # never the project's access code
+        # The demo grants nothing else: no workspace pages and no other company's share.
+        self.assertEqual(client.get("/dashboard").status_code, 302)
+        other = client.get(f"/share/{other_token}?tab=map")
+        self.assertEqual(other.status_code, 200)
+        self.assertIn(b'name="code"', other.data)
+
+    def _seed_demo(self, assets, *extra):
+        Path(assets, "demo-site.jpg").write_bytes(b"\xff\xd8\xff\xe0 demo image")
+        for stem in ("north", "westeast", "overhead"):
+            for number in (1, 2, 3):
+                Path(assets, f"demo-{stem}-{number}.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42 demo")
+        return portal.app.test_cli_runner().invoke(args=["seed-public-demo", "--source", assets, *extra])
+
+    def _cleanup_demo_files(self):
+        """Remove the live demo completely (rows, files, account) so tests stay independent."""
+        with portal.app.app_context():
+            for company in portal.Company.query.filter_by(name=portal.PUBLIC_DEMO_COMPANY).all():
+                for model in (portal.ProjectFlightPath, portal.Flight, portal.ProjectSiteMap,
+                              portal.ProjectSiteSetup, portal.ProjectAccess, portal.CompanySubscription,
+                              portal.CompanyMembership):
+                    for row in model.query.filter_by(company_id=company.id).all():
+                        if getattr(row, "filename", None):
+                            portal.delete_stored_file(row.filename)
+                        portal.db.session.delete(row)
+                portal.db.session.flush()
+                portal.db.session.delete(company)
+            portal.User.query.filter_by(username=portal.PUBLIC_DEMO_OWNER_EMAIL).delete()
+            portal.db.session.commit()
+
+    def test_live_demo_videos_load_for_signed_in_visitors_too(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as assets:
+            self.assertEqual(self._seed_demo(assets).exit_code, 0)
+        self.addCleanup(self._cleanup_demo_files)
+        with portal.app.app_context():
+            company = portal.public_demo_company()
+            demo_file = portal.Flight.query.filter_by(company_id=company.id).first().filename
+            site_file = portal.ProjectSiteMap.query.filter_by(company_id=company.id).first().filename
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_user_id"] = str(self.user_a_id); state["_fresh"] = True
+        self.assertEqual(client.get(f"/files/{demo_file}").status_code, 404)  # not theirs, no share open
+        page = client.get(client.get("/demo").headers["Location"])
+        self.assertIn(b"Live demo", page.data)
+        resp = client.get(f"/files/{demo_file}")
+        self.assertEqual(resp.status_code, 200, resp.data[:300])
+        self.assertEqual(client.get(f"/files/{site_file}").status_code, 200)
+
+    def test_live_demo_asks_before_closing_another_open_share(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as assets:
+            self.assertEqual(self._seed_demo(assets).exit_code, 0)
+        self.addCleanup(self._cleanup_demo_files)
+        with portal.app.app_context():
+            other = portal.ProjectAccess.query.filter_by(code="BBBB").one()
+            previous = other.allow_flight_scans
+            other.allow_flight_scans = True; portal.db.session.commit()
+            token = other.share_token
+        self.addCleanup(self._set_bbbb_flight_scans, previous)
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["viewer_code"] = "BBBB"; state["viewer_token"] = token; state["_csrf"] = "t"
+        ask = client.get("/demo")
+        self.assertEqual(ask.status_code, 200)
+        self.assertIn(b"Open the live demo?", ask.data)
+        with client.session_transaction() as state:
+            self.assertEqual(state["viewer_token"], token)        # nothing changed yet
+        self.assertEqual(client.post("/demo", data={}).status_code, 400)  # no CSRF token, no switch
+        switched = client.post("/demo", data={"_csrf": "t"})
+        self.assertEqual(switched.status_code, 302)
+        with client.session_transaction() as state:
+            self.assertNotEqual(state["viewer_token"], token)
+
+    def test_failed_live_demo_refresh_keeps_the_current_demo(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as assets:
+            self.assertEqual(self._seed_demo(assets).exit_code, 0)
+            self.addCleanup(self._cleanup_demo_files)
+            with portal.app.app_context():
+                company = portal.public_demo_company()
+                before = sorted(f.filename for f in portal.Flight.query.filter_by(company_id=company.id))
+                token = portal.public_demo_access().share_token
+            uploads_before = set(portal.UPLOAD_DIR.iterdir())
+            with patch.object(portal, "_store_public_demo_file",
+                              side_effect=[("demo-x.jpg", 1, "a"), ("demo-y.mp4", 1, "b"), OSError("upload failed")]), \
+                    patch.object(portal, "delete_stored_file") as removed:
+                failed = portal.app.test_cli_runner().invoke(
+                    args=["seed-public-demo", "--source", assets, "--reset"])
+            self.assertNotEqual(failed.exit_code, 0)
+            self.assertEqual(sorted(c.args[0] for c in removed.call_args_list), ["demo-x.jpg", "demo-y.mp4"])
+        with portal.app.app_context():
+            company = portal.public_demo_company()
+            self.assertEqual(sorted(f.filename for f in portal.Flight.query.filter_by(company_id=company.id)), before)
+            self.assertEqual(portal.public_demo_access().share_token, token)
+        self.assertEqual(set(portal.UPLOAD_DIR.iterdir()), uploads_before)
+        self.assertEqual(portal.app.test_client().get("/demo").status_code, 302)
+
+    def _set_bbbb_flight_scans(self, value):
+        with portal.app.app_context():
+            portal.ProjectAccess.query.filter_by(code="BBBB").one().allow_flight_scans = value
+            portal.db.session.commit()
+
+    def test_live_demo_name_is_reserved_for_owner_demo_workspaces(self):
+        with portal.app.app_context():
+            owner = portal.User(username="reserved-name-owner", name="Owner", platform_owner=True,
+                                active=True, email_verified=True)
+            owner.set_password("test-password-123")
+            portal.db.session.add(owner); portal.db.session.commit()
+            owner_id = owner.id
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_user_id"] = str(owner_id); state["_fresh"] = True; state["_csrf"] = "t"
+        client.post("/owner/demo-workspace/create", data={"_csrf": "t", "company_name": portal.PUBLIC_DEMO_COMPANY,
+                    "project_name": "Prospect", "admin_email": "prospect@example.test"})
+        with portal.app.app_context():
+            self.assertEqual(portal.Company.query.filter_by(name=portal.PUBLIC_DEMO_COMPANY).count(), 0)
+        # Control: the same owner can create a demo workspace under any other name.
+        client.post("/owner/demo-workspace/create", data={"_csrf": "t", "company_name": "Prospect Builders",
+                    "project_name": "Prospect", "admin_email": "prospect@example.test"})
+        with portal.app.app_context():
+            self.assertEqual(portal.Company.query.filter_by(name="Prospect Builders").count(), 1)
+
+    def test_public_demo_seed_never_takes_over_a_real_company(self):
+        self._cleanup_demo_files()
+        with portal.app.app_context():
+            portal.db.session.add(portal.Company(name=portal.PUBLIC_DEMO_COMPANY, status="active", is_demo=False))
+            portal.db.session.commit()
+        result = portal.app.test_cli_runner().invoke(args=["seed-public-demo", "--source", "/nonexistent", "--reset"])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("isn't the seeded live demo", result.output)
+        self.assertIn("/login", portal.app.test_client().get("/demo").headers["Location"])
+        with portal.app.app_context():
+            portal.Company.query.filter_by(name=portal.PUBLIC_DEMO_COMPANY).delete()
+            portal.db.session.commit()
+
     def test_signup_code_locks_after_five_wrong_tries(self):
         client = portal.app.test_client()
         page = client.get("/register?plan=basic")
