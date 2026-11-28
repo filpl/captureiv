@@ -80,13 +80,17 @@
   if(module==='ortho'&&root.dataset.orthoUrl){map.getPane('basemapPane').style.visibility='hidden';fetch(root.dataset.orthoUrl).then(r=>{if(!r.ok)throw Error('Orthomosaic unavailable');return r.arrayBuffer()}).then(bytes=>window.parseGeoraster(bytes)).then(georaster=>{const raster=new window.GeoRasterLayer({georaster,resolution:256,pane:'referencePane'}).addTo(map);const b=raster.getBounds();if(b?.isValid()){orthoBounds=b;map.fitBounds(b,{padding:[24,24],maxZoom:20})}}).catch(()=>{$('#viewer-map-empty').textContent='This orthomosaic could not be loaded.';$('#viewer-map-empty').hidden=false})}
   if(module==='ortho'&&!root.dataset.orthoUrl){map.getPane('basemapPane').style.visibility='hidden';$('#viewer-map-empty').hidden=false}
   const hasSavedImageBounds=(()=>{try{return Boolean(JSON.parse(root.dataset.imageBounds||'null'))}catch{return false}})();
+  // Exact zoom levels let the aligned image fill the map without extra cropping.
+  if(module==='image'&&hasSavedImageBounds)map.options.zoomSnap=0;
   // An admin-aligned image keeps its position (routes stay on it); the map zooms so the image fills the view.
   let viewerMoved=false;map.on('dragstart',()=>{viewerMoved=true});map.on('zoomstart',e=>{if(!coveringImage)viewerMoved=true});
   let coveringImage=false;
-  const coverSavedImage=()=>{coveringImage=true;map.setView(imageBounds.getCenter(),map.getBoundsZoom(imageBounds,true),{animate:false});coveringImage=false};
+  // The image always fills the map: no zooming out past it and no panning off its edges.
+  const lockToImage=()=>{const z=map.getBoundsZoom(imageBounds,true);coveringImage=true;map.setMinZoom(z);map.setMaxBounds(imageBounds);map.options.maxBoundsViscosity=1;if(map.getZoom()<z)map.setZoom(z,{animate:false});map.panInsideBounds(imageBounds,{animate:false});coveringImage=false;return z};
+  const coverSavedImage=()=>{coveringImage=true;map.setMinZoom(0);map.setMaxBounds(null);map.setView(imageBounds.getCenter(),map.getBoundsZoom(imageBounds,true),{animate:false});coveringImage=false;lockToImage()};
   const fitSiteImage=(force)=>{
     map.invalidateSize({pan:false});
-    if(module==='image'&&imageOverlay&&hasSavedImageBounds){if(force===true||!viewerMoved)coverSavedImage();return}
+    if(module==='image'&&imageOverlay&&hasSavedImageBounds){if(force===true||!viewerMoved)coverSavedImage();else lockToImage();return}
     // Admin-aligned image: keep its saved position so routes stay on the right spot.
     if(module==='image'&&imageOverlay&&!hasSavedImageBounds){
       const image=imageOverlay.getElement(),size=map.getSize();
