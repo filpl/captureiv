@@ -549,3 +549,9 @@ h1 em,.hero h1 em{color:#1f7bff !important}
 .capture-security .security-item h3{color:#fff}
 .capture-security .security-item p{color:#9aa6b2}
 .capture-security.wrap+.page-end{margin-top:clamp(56px,7vw,96px)}
+/* Typed headline */
+.tw-sr{position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap}
+.tw-on .tw-ch{visibility:hidden}.tw-on .tw-ch.tw-shown{visibility:visible}
+.tw-caret{display:inline-block;width:.06em;height:.9em;margin-left:.04em;margin-right:-.1em;vertical-align:-.08em;background:#1f7bff;border-radius:2px;animation:tw-blink 1s steps(1) infinite}
+.tw-caret.tw-done{animation:tw-blink 1s steps(1) infinite,tw-fade .5s ease 1.3s forwards}
+@keyframes tw-blink{50%{opacity:0}}@keyframes tw-fade{to{opacity:0}}

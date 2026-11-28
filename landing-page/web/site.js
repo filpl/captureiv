@@ -128,3 +128,14 @@ if(platformDemo){
 
 // Sound on/off for the walkthrough video (Home and Solutions).
 document.querySelectorAll('.home-action-sound').forEach(b=>{const v=document.getElementById('home-action-vid')||document.getElementById('sol-action-vid');if(!v)return;b.addEventListener('click',()=>{v.muted=!v.muted;const on=!v.muted;b.setAttribute('aria-pressed',String(on));b.setAttribute('aria-label',on?'Turn sound off':'Turn sound on');const tx=b.querySelector('.home-action-sound-tx');if(tx)tx.textContent=on?'Sound on':'Sound off';if(on){const pr=v.play();if(pr&&pr.catch)pr.catch(()=>{});}});});
+// Typed headline: letters appear one by one; the full text keeps its space from the start
+// (no layout shift), screen readers get the whole sentence, and reduced-motion users see it at once.
+(()=>{const h=document.querySelector('[data-typewriter]');if(!h||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+const original=h.innerHTML,sr=document.createElement('span'),live=document.createElement('span'),caret=document.createElement('span');
+sr.className='tw-sr';sr.textContent=h.textContent;live.setAttribute('aria-hidden','true');caret.className='tw-caret';caret.setAttribute('aria-hidden','true');
+const chars=[];h.childNodes.forEach(n=>{if(n.nodeName==='BR'){live.append(document.createElement('br'));chars.push(null);return}
+for(const c of n.textContent){const s=document.createElement('span');s.className='tw-ch';s.textContent=c;live.append(s);chars.push(s)}});
+h.replaceChildren(sr,live);h.classList.add('tw-on');live.prepend(caret);
+let i=0;const step=()=>{if(i>=chars.length){caret.classList.add('tw-done');setTimeout(()=>{h.classList.remove('tw-on');h.innerHTML=original},1800);return}
+const c=chars[i++];if(c){c.classList.add('tw-shown');c.after(caret)}setTimeout(step,c?(c.textContent===' '?70:42+Math.random()*38):260)};
+setTimeout(step,350)})();
