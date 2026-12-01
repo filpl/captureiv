@@ -137,3 +137,19 @@
 .photo-stage-wrap{place-items:safe center}
 /* Phones: the sidebar becomes a top strip with the project picker and section links. */
 @media(max-width:760px){.app-shell{flex-direction:column}.sidebar{width:100%;flex:0 0 auto;flex-direction:row;flex-wrap:wrap;align-items:center;gap:8px;padding:10px 12px;border-right:0;border-bottom:1px solid var(--line)}.sidebar nav,.sidebar .side-nav{display:flex;flex-wrap:wrap;gap:4px}.project-mini{display:flex;align-items:center;gap:8px;padding:0;flex:1 1 100%}.project-thumb{display:none}.capture-project-picker{display:grid;margin-top:0;flex:1}.capture-project-picker select{height:36px;font-size:13px}.side-link:not(.active){display:flex}.side-link.active,.side-link{font-size:12px;padding:6px 9px;justify-content:flex-start}.side-link.active span,.side-link span{font-size:14px}.main-content{width:100%}.capture-tabs{display:flex;flex-wrap:nowrap;overflow-x:auto}.capture-tab{flex:0 0 auto}}
+/* Utility lines editor */
+.utility-row{display:flex;flex-wrap:wrap;align-items:flex-end;gap:10px}
+.utility-row label{display:grid;gap:4px;font-size:11px;color:#59665f;font-weight:600}
+.utility-row select,.utility-row input:not([type=file]){height:34px;border:1px solid #dfe6e1;border-radius:7px;padding:0 9px;font:13px 'DM Sans',sans-serif;color:#1b2521;background:#fff;min-width:150px}
+.utility-label-field{flex:1;min-width:200px}.utility-label-field input{width:100%}
+.utility-hint{margin:0;font-size:12.5px;color:#59665f}
+.utility-list{list-style:none;margin:0;padding:0;display:grid;gap:6px}
+.utility-list li{display:flex;align-items:center;gap:10px;padding:8px 10px;border:1px solid #edf1ee;border-radius:8px;font-size:13px}
+.utility-list li i{flex:none;width:22px;height:5px;border-radius:3px}
+.utility-list li span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.utility-list li small{color:#7a867f}
+.utility-list li button{border:0;background:none;color:#247a59;font:600 12px 'DM Sans',sans-serif;cursor:pointer;padding:4px}
+.utility-list li button.del{color:#b4412f}.utility-list li.editing{border-color:#247a59;background:#f3faf6}
+.utility-list .empty{color:#7a867f;border-style:dashed}
+.utility-import{display:grid;gap:6px;padding:12px;border:1px dashed #dfe6e1;border-radius:9px;font-size:12.5px;color:#59665f}
+.utility-import strong{color:#1b2521;font-size:13px}
+.utility-label-tip{background:#0b1530e6;color:#fff;border:0;border-radius:6px;font:600 11px 'DM Sans',sans-serif;padding:3px 7px;box-shadow:none}.utility-label-tip:before{display:none}

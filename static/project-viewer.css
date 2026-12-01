@@ -652,3 +652,15 @@ body.viewer-page{height:100vh;height:100dvh;min-height:0;overflow:hidden;backgro
 .viewer-demo-cta:hover{background:#3a8cff}
 .viewer-demo-short{display:none}
 @media(max-width:640px){.viewer-demo-banner{justify-content:space-between;flex-wrap:nowrap;padding:7px 12px;font-size:12.5px;text-align:left}.viewer-demo-more{display:none}.viewer-demo-short{display:inline}.viewer-demo-cta{padding:5px 11px;font-size:12.5px}}
+/* Utilities toggle panel */
+.utility-menu{position:relative;display:inline-flex}
+.utility-toggle{display:inline-flex;align-items:center;gap:6px;cursor:pointer}
+.utility-toggle svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round}
+.utility-panel{position:absolute;top:calc(100% + 8px);left:0;z-index:1200;min-width:220px;display:grid;gap:4px;padding:12px;background:#fff;border:1px solid #d6e0eb;border-radius:10px;box-shadow:0 12px 32px #0b153033;font-size:13px;color:#1d2a36}
+.utility-panel[hidden]{display:none}
+.utility-panel strong{font-size:12px;letter-spacing:.4px;color:#5c6f7a;margin-bottom:4px}
+.utility-panel label{display:flex;align-items:center;gap:9px;padding:6px 4px;border-radius:6px;cursor:pointer}
+.utility-panel label:hover{background:#f3f6fa}
+.utility-panel label i{width:20px;height:5px;border-radius:3px}
+.utility-panel small{margin-top:4px;color:#7a8794;font-size:11px;line-height:1.4}
+.viewer-utility-tip{background:#0b1530e6;color:#fff;border:0;border-radius:6px;font:600 11px 'DM Sans',sans-serif;padding:3px 7px}.viewer-utility-tip:before{display:none}

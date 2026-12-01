@@ -255,4 +255,14 @@
     const resizeObserver=new ResizeObserver(scheduleImageFit);
     resizeObserver.observe(map.getContainer());
   }
+  // Utility lines (drawn on Site capture): one layer per type, switched on and off from the Utilities panel.
+  const utilityLayers={};
+  (window.PROJECT_UTILITIES||[]).forEach(u=>{if(!Array.isArray(u.points)||u.points.length<2)return;const group=utilityLayers[u.type]||(utilityLayers[u.type]=L.layerGroup().addTo(map));
+    L.polyline(u.points,{color:'#000',opacity:.45,weight:8,interactive:false}).addTo(group);
+    const line=L.polyline(u.points,{color:u.color,opacity:1,weight:4.5}).addTo(group);
+    const tip=document.createElement('span');tip.textContent=[u.type_label,u.label].filter(Boolean).join(' · ');line.bindTooltip(tip,{sticky:true,className:'viewer-utility-tip'})});
+  const utilityToggle=$('#viewer-utility-toggle'),utilityPanel=$('#viewer-utility-panel');
+  utilityToggle?.addEventListener('click',()=>{const open=utilityPanel.hidden;utilityPanel.hidden=!open;utilityToggle.setAttribute('aria-expanded',String(open))});
+  document.addEventListener('click',e=>{if(utilityPanel&&!utilityPanel.hidden&&!e.target.closest('.utility-menu')){utilityPanel.hidden=true;utilityToggle.setAttribute('aria-expanded','false')}});
+  utilityPanel?.querySelectorAll('[data-utility-type]').forEach(box=>box.addEventListener('change',()=>{const group=utilityLayers[box.dataset.utilityType];if(!group)return;box.checked?group.addTo(map):map.removeLayer(group)}));
 })();

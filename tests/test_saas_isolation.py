@@ -1544,6 +1544,8 @@ class TenantIsolationTests(unittest.TestCase):
             self.assertTrue(company.is_demo)
             self.assertEqual(portal.Flight.query.filter_by(company_id=company.id).count(), 9)
             self.assertEqual(portal.ProjectFlightPath.query.filter_by(company_id=company.id).count(), 9)
+            self.assertEqual(portal.ProjectUtilityLine.query.filter_by(company_id=company.id).count(),
+                             len(portal.PUBLIC_DEMO_UTILITIES))
             self.assertEqual(portal.ProjectAccess.query.filter_by(company_id=company.id).count(), 1)
             other_token = portal.ProjectAccess.query.filter_by(code="BBBB").one().share_token
         opened = client.get("/demo")
@@ -1572,7 +1574,7 @@ class TenantIsolationTests(unittest.TestCase):
         """Remove the live demo completely (rows, files, account) so tests stay independent."""
         with portal.app.app_context():
             for company in portal.Company.query.filter_by(name=portal.PUBLIC_DEMO_COMPANY).all():
-                for model in (portal.ProjectFlightPath, portal.Flight, portal.ProjectSiteMap,
+                for model in (portal.ProjectFlightPath, portal.Flight, portal.ProjectSiteMap, portal.ProjectUtilityLine,
                               portal.ProjectSiteSetup, portal.ProjectAccess, portal.CompanySubscription,
                               portal.CompanyMembership):
                     for row in model.query.filter_by(company_id=company.id).all():
@@ -1689,6 +1691,120 @@ class TenantIsolationTests(unittest.TestCase):
         with portal.app.app_context():
             portal.Company.query.filter_by(name=portal.PUBLIC_DEMO_COMPANY).delete()
             portal.db.session.commit()
+
+    def _utility_client(self, user_id):
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_user_id"] = str(user_id); state["_fresh"] = True; state["_csrf"] = "t"
+        return client
+
+    def _clear_utilities(self):
+        with portal.app.app_context():
+            portal.ProjectUtilityLine.query.delete(); portal.db.session.commit()
+
+    def test_utility_lines_save_edit_delete_and_show_to_clients(self):
+        self.addCleanup(self._clear_utilities)
+        admin = self._utility_client(self.user_a_id)
+        ajax = {"X-Requested-With": "XMLHttpRequest"}
+        bad = admin.post("/admin/projects/utilities", headers=ajax, data={"_csrf": "t", "project": "A project",
+                         "utility_type": "water", "points": "[[40.1,-76.1]]"})
+        self.assertEqual(bad.status_code, 400)
+        made = admin.post("/admin/projects/utilities", headers=ajax, data={"_csrf": "t", "project": "A project",
+                          "utility_type": "water", "label": "8in DI main", "points": "[[40.1,-76.1],[40.2,-76.2],[999,0]]"})
+        self.assertEqual(made.status_code, 200, made.data)
+        line = made.get_json()["utilities"][0]
+        self.assertEqual((line["type"], line["label"], len(line["points"])), ("water", "8in DI main", 2))
+        edited = admin.post("/admin/projects/utilities", headers=ajax, data={"_csrf": "t", "project": "A project",
+                            "id": line["id"], "utility_type": "gas", "label": "Gas", "points": "[[40.1,-76.1],[40.3,-76.3],[40.4,-76.4]]"})
+        self.assertEqual(edited.get_json()["utilities"][0]["type"], "gas")
+        self.assertEqual(len(edited.get_json()["utilities"]), 1)
+        page = admin.get("/admin/site-capture?map_project=A%20project")
+        self.assertIn(b'id="utility-editor"', page.data)
+        # Another company can neither see, edit nor delete it.
+        other = self._utility_client(self.user_b_id)
+        self.assertEqual(other.post(f"/admin/projects/utilities/{line['id']}/delete", headers=ajax,
+                                    data={"_csrf": "t", "project": "A project"}).status_code, 404)
+        self.assertEqual(other.post("/admin/projects/utilities", headers=ajax, data={"_csrf": "t", "project": "A project",
+                         "id": line["id"], "utility_type": "gas", "points": "[[1,1],[2,2]]"}).status_code, 400)
+        # Clients of the project see it in the viewer, with the Utilities toggle.
+        with portal.app.app_context():
+            access = portal.ProjectAccess.query.filter_by(company_id=1, project="A project").first()
+            created = access is None
+            if created:
+                access = portal.ProjectAccess(company_id=1, project="A project", code="UTIL",
+                                              share_token="utility-share-token", access_keyword="utilkey")
+                portal.db.session.add(access)
+            access.allow_media = access.allow_flight_scans = True
+            access.revoked_at, access.expires_at = None, None
+            b_line = portal.ProjectUtilityLine(company_id=2, project="A project", utility_type="electric",
+                                               label="Tenant B secret", points="[[1,1],[2,2]]")
+            portal.db.session.add(b_line); portal.db.session.commit()
+            code, token = access.code, access.share_token
+        if created:
+            self.addCleanup(lambda: self._drop_access("UTIL"))
+        viewer = portal.app.test_client()
+        with viewer.session_transaction() as state:
+            state["viewer_code"] = code; state["viewer_token"] = token
+        shown = viewer.get(f"/share/{token}?tab=map")
+        self.assertEqual(shown.status_code, 200)
+        self.assertIn(b'id="viewer-utility-toggle"', shown.data)
+        self.assertIn(b'"label": "Gas"', shown.data)
+        self.assertNotIn(b"Tenant B secret", shown.data)
+        gone = admin.post(f"/admin/projects/utilities/{line['id']}/delete", headers=ajax, data={"_csrf": "t", "project": "A project"})
+        self.assertEqual(gone.get_json()["utilities"], [])
+
+    def _drop_access(self, code):
+        with portal.app.app_context():
+            portal.ProjectAccess.query.filter_by(code=code).delete(); portal.db.session.commit()
+
+    def test_utility_lines_import_from_kml_and_geojson(self):
+        self.addCleanup(self._clear_utilities)
+        admin = self._utility_client(self.user_a_id)
+        ajax = {"X-Requested-With": "XMLHttpRequest"}
+        kml = (b'<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Folder><name>Sanitary sewer</name>'
+               b'<Placemark><name>SS-1</name><LineString><coordinates>-76.1,40.1,0 -76.2,40.2,0</coordinates></LineString></Placemark>'
+               b'</Folder><Placemark><name>Fiber run</name><LineString><coordinates>-76.3,40.3 -76.4,40.4</coordinates></LineString></Placemark></Document></kml>')
+        done = admin.post("/admin/projects/utilities/import", headers=ajax, content_type="multipart/form-data",
+                          data={"_csrf": "t", "project": "A project", "utility_type": "other", "file": (BytesIO(kml), "site.kml")})
+        self.assertEqual(done.status_code, 200, done.data)
+        kinds = sorted((u["type"], u["label"]) for u in done.get_json()["utilities"])
+        self.assertEqual(kinds, [("sewer", "SS-1"), ("telecom", "Fiber run")])
+        self.assertEqual(done.get_json()["utilities"][0]["points"][0], [40.1, -76.1])
+        geo = json.dumps({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"name": "Main", "type": "water"},
+             "geometry": {"type": "MultiLineString", "coordinates": [[[-76.1, 40.1], [-76.2, 40.2]], [[-76.3, 40.3], [-76.4, 40.4]]]}},
+            {"type": "Feature", "properties": {"name": "Pole"}, "geometry": {"type": "Point", "coordinates": [-76, 40]}}]}).encode()
+        done = admin.post("/admin/projects/utilities/import", headers=ajax, content_type="multipart/form-data",
+                          data={"_csrf": "t", "project": "A project", "utility_type": "electric", "file": (BytesIO(geo), "lines.geojson")})
+        self.assertEqual(done.status_code, 200, done.data)
+        self.assertEqual(sum(1 for u in done.get_json()["utilities"] if u["type"] == "water"), 2)
+        evil = b'<?xml version="1.0"?><!DOCTYPE kml [<!ENTITY x SYSTEM "file:///etc/passwd">]><kml><Placemark><name>&x;</name></Placemark></kml>'
+        refused = admin.post("/admin/projects/utilities/import", headers=ajax, content_type="multipart/form-data",
+                             data={"_csrf": "t", "project": "A project", "file": (BytesIO(evil), "bad.kml")})
+        self.assertEqual(refused.status_code, 400)
+        for payload, name in ((b"not json", "x.geojson"), (b"hello", "x.txt"), (b'{"type":"Point","coordinates":[1,2]}', "p.json")):
+            self.assertEqual(admin.post("/admin/projects/utilities/import", headers=ajax, content_type="multipart/form-data",
+                             data={"_csrf": "t", "project": "A project", "file": (BytesIO(payload), name)}).status_code, 400, name)
+        self.assertEqual(admin.post("/admin/projects/utilities/import", headers=ajax, content_type="multipart/form-data",
+                         data={"_csrf": "t", "project": "B project", "file": (BytesIO(geo), "l.geojson")}).status_code, 400)
+
+    def test_utility_import_type_guessing_and_bad_geometry(self):
+        guess = portal.guess_utility_type
+        self.assertEqual(guess("Electric", "Water main"), "electric")       # folder wins, any case
+        self.assertEqual(guess("", "Parkview Commons line"), "")            # no false matches on parts of words
+        self.assertEqual(guess("", "Vegas Plaza"), "")
+        self.assertEqual(guess("", "York Data Center feed"), "")
+        self.assertEqual(guess("Sanitary sewer", ""), "sewer")
+        kml = (b'<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Vegas Commons utilities</name>'
+               b'<Placemark><name>Line 1</name><LineString><coordinates>-76.1,40.1 -76.2,40.2</coordinates></LineString></Placemark>'
+               b'</Document></kml>')
+        self.assertEqual(portal.parse_utility_file("a.kml", kml, "other")[0][0], "other")  # document title isn't a hint
+        for geometry in ({"type": "LineString", "coordinates": None}, {"type": "MultiPolygon", "coordinates": [5]},
+                         {"type": "Polygon", "coordinates": [None]}, {"type": "LineString", "coordinates": [[1, "x"], "y"]}):
+            with self.assertRaises(ValueError):
+                portal.parse_utility_file("a.geojson", json.dumps({"type": "Feature", "geometry": geometry}).encode(), "water")
+        with self.assertRaises(ValueError):
+            portal.parse_utility_file("a.geojson", b"[1, 2, 3]", "water")
 
     def test_signup_code_locks_after_five_wrong_tries(self):
         client = portal.app.test_client()

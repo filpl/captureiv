@@ -257,6 +257,7 @@ MEDIA_LIBRARY_SCHEMA_REVISION = "0025_media_library"
 PROJECT_SCAN_SCHEMA_REVISION = "0026_project_scans"
 SITE_IMAGE_BOUNDS_SCHEMA_REVISION = "0027_site_image_bounds"
 SHARE_TABS_SCHEMA_REVISION = "0028_share_tab_choices"
+UTILITY_LINES_SCHEMA_REVISION = "0029_project_utility_lines"
 BASIC_MONTHLY_PRICE_CENTS = 39900
 BASIC_ANNUAL_PRICE_CENTS = BASIC_MONTHLY_PRICE_CENTS * 12  # $4,788: twelve months at $399, no discount.
 
@@ -419,6 +420,26 @@ class ProjectFlightPath(db.Model):
     flight_id = db.Column(db.Integer, db.ForeignKey("flight.id"), nullable=True, index=True)
     created_at = db.Column(db.DateTime, default=now_utc, nullable=False)
     flight = db.relationship("Flight", lazy="joined")
+    company_id = db.Column(db.Integer, db.ForeignKey("company.id"), nullable=True, index=True)
+
+
+# Underground/site utility lines drawn or imported on Site capture and shown to clients as toggleable layers.
+UTILITY_TYPES = {  # key: (label, APWA-style colour; storm uses purple to stay distinct from sanitary sewer)
+    "electric": ("Electric", "#ff3b30"), "water": ("Water", "#1e90ff"), "sewer": ("Sanitary sewer", "#22c55e"),
+    "gas": ("Gas", "#ffcc00"), "telecom": ("Telecom", "#ff8a00"), "storm": ("Storm drain", "#a855f7"),
+    "other": ("Other", "#e5e7eb"),
+}
+UTILITY_MAX_POINTS = 2000
+UTILITY_MAX_LINES = 500
+
+
+class ProjectUtilityLine(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project = db.Column(db.String(160), nullable=False, index=True)
+    utility_type = db.Column(db.String(20), nullable=False, default="other")
+    label = db.Column(db.String(160), nullable=False, default="")
+    points = db.Column(db.Text, nullable=False, default="[]")
+    created_at = db.Column(db.DateTime, default=now_utc, nullable=False)
     company_id = db.Column(db.Integer, db.ForeignKey("company.id"), nullable=True, index=True)
 
 
@@ -905,7 +926,7 @@ class RateLimitEvent(db.Model):
 
 TENANT_MODELS = (ProjectAccess, ProjectSiteMap, ProjectPhotoReference, ProjectPhotoAnnotation,
                  ProjectPinnedPhoto, ProjectSiteSetup, ProjectFlightPath, ProjectMapPin, Flight, ProjectFile, UploadTransfer,
-                 StorageReservation, ProjectScan) + WALKTHROUGH_MODELS + MEDIA_MODELS
+                 StorageReservation, ProjectScan, ProjectUtilityLine) + WALKTHROUGH_MODELS + MEDIA_MODELS
 
 
 def current_membership():
@@ -1794,7 +1815,8 @@ def save_upload(file_storage, *, replacing_size=0):
 
 PROJECT_MODELS = (Flight, ProjectFile, ProjectAccess, ProjectSiteMap, ProjectPhotoReference,
                   ProjectPhotoAnnotation, ProjectPinnedPhoto, ProjectSiteSetup, ProjectFlightPath, ProjectMapPin,
-                  WalkthroughSheet, WalkthroughModel, WalkthroughSession, MediaVideo, ProjectScan)
+                  WalkthroughSheet, WalkthroughModel, WalkthroughSession, MediaVideo, ProjectScan,
+                  ProjectUtilityLine)
 
 
 def company_project_names(company_id):
@@ -2113,6 +2135,7 @@ def migrate_sqlite():
         apply_walkthrough_capture_migration()
         apply_media_library_migration()
         apply_project_scan_migration()
+        apply_utility_lines_migration()
         return
 
     timestamp_type = migration_timestamp_type()
@@ -2231,6 +2254,7 @@ def migrate_sqlite():
     apply_walkthrough_capture_migration()
     apply_media_library_migration()
     apply_project_scan_migration()
+    apply_utility_lines_migration()
 
 
 def apply_enterprise_schema_migration():
@@ -2651,6 +2675,16 @@ def apply_project_scan_migration():
     db.session.commit()
 
 
+def apply_utility_lines_migration():
+    """Create the project_utility_line table (additive only)."""
+    if db.session.get(SchemaMigration, UTILITY_LINES_SCHEMA_REVISION):
+        return
+    db.session.commit()
+    db.metadata.create_all(db.engine, tables=[ProjectUtilityLine.__table__])
+    db.session.add(SchemaMigration(revision=UTILITY_LINES_SCHEMA_REVISION))
+    db.session.commit()
+
+
 def apply_basic_plan_defaults():
     """Apply the approved Basic entitlements once, without touching Enterprise."""
     if db.session.get(SchemaMigration, BASIC_PLAN_SCHEMA_REVISION):
@@ -3040,6 +3074,7 @@ def render_project_view(access):
                            map_pins=map_pins, map_pin_data=map_pin_data, photo_pin_data=photo_pin_data,
                            photo_area_data=photo_area_data,
                            site_setup=site_setup, flight_paths=flight_path_data,
+                           utility_data=project_utility_data(access.project, access.company_id), utility_types=UTILITY_TYPES,
                            flight_paths_by_date=flight_paths_by_date,
                            scans_by_date=scans_by_date,
                            compare_date=compare_date,
@@ -5136,6 +5171,7 @@ def admin():
                            selected_site_setup=selected_site_setup, map_date=map_date,
                            map_paths=map_paths, map_project_flights=map_project_flights, assignments=assignments,
                            map_scans=map_scans, map_scan_dates=map_scan_dates,
+                           utility_data=project_utility_data(selected_map_project), utility_types=UTILITY_TYPES,
                            features={key: company_feature_enabled(key) for key in PLAN_FEATURES},
                            current_time=now_utc(),
                            r2_multipart_enabled=cloud_storage_enabled(),
@@ -6238,6 +6274,222 @@ def delete_project_flight_path(path_id):
     return redirect(f"/admin/site-capture?map_project={quote(project)}&map_date={date_value.isoformat()}#videos")
 
 
+def utility_line_data(line):
+    try:
+        points = json.loads(line.points or "[]")
+    except (TypeError, json.JSONDecodeError):
+        points = []
+    kind = line.utility_type if line.utility_type in UTILITY_TYPES else "other"
+    return {"id": line.id, "type": kind, "label": line.label, "points": points,
+            "color": UTILITY_TYPES[kind][1], "type_label": UTILITY_TYPES[kind][0]}
+
+
+def project_utility_data(project, company_id=None):
+    """Utility lines of one project. Pass company_id for client (public viewer) pages, where the automatic
+    tenant filter is off."""
+    if not project:
+        return []
+    query = ProjectUtilityLine.query.filter_by(project=project)
+    if company_id is not None:
+        query = query.filter_by(company_id=company_id)
+    return [utility_line_data(line) for line in query.order_by(ProjectUtilityLine.id).all()]
+
+
+def clean_utility_points(raw):
+    """[[lat, lng], ...] with 2+ finite points inside the world, at most UTILITY_MAX_POINTS."""
+    points = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            lat, lng = float(item[0]), float(item[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        if math.isfinite(lat) and math.isfinite(lng) and -90 <= lat <= 90 and -180 <= lng <= 180:
+            points.append([round(lat, 7), round(lng, 7)])
+    return points[:UTILITY_MAX_POINTS] if len(points) >= 2 else []
+
+
+UTILITY_TYPE_WORDS = (  # whole words only, checked in this order
+    ("storm", ("storm", "stormwater", "drainage", "culvert")),
+    ("sewer", ("sewer", "sanitary", "wastewater")),
+    ("water", ("water", "watermain", "hydrant", "potable")),
+    ("gas", ("gas",)),
+    ("telecom", ("telecom", "telecommunications", "fiber", "fibre", "communications", "telephone", "catv")),
+    ("electric", ("electric", "electrical", "power", "elec")),
+)
+
+
+def guess_utility_type(*texts):
+    """A type from a folder/layer or line name: an exact type key or label first, then whole words."""
+    for text in texts:
+        value = (text or "").strip().casefold()
+        if not value:
+            continue
+        for key, (label, _) in UTILITY_TYPES.items():
+            if value in {key, label.casefold()}:
+                return key
+        words = set(re.findall(r"[a-z]+", value))
+        for kind, keys in UTILITY_TYPE_WORDS:
+            if words & set(keys):
+                return kind
+    return ""
+
+
+def parse_utility_file(filename, data, default_type):
+    """Lines from a GeoJSON or KML file: [(type, label, points)]. Raises ValueError with a readable message."""
+    ext = extension(filename)
+    found = []
+    if ext in {"geojson", "json"}:
+        try:
+            doc = json.loads(data.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError("That GeoJSON file couldn't be read.")
+        features = doc.get("features") if isinstance(doc, dict) and doc.get("type") == "FeatureCollection" else [doc]
+        lists = lambda value: value if isinstance(value, list) else []
+        for feature in lists(features):
+            if not isinstance(feature, dict):
+                continue
+            geometry = feature.get("geometry") if feature.get("type") == "Feature" else feature
+            props = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
+            if not isinstance(geometry, dict):
+                continue
+            kind, coords = geometry.get("type"), lists(geometry.get("coordinates"))
+            runs = ([coords] if kind == "LineString" else coords if kind in {"MultiLineString", "Polygon"}
+                    else [ring for poly in coords for ring in lists(poly)] if kind == "MultiPolygon" else [])
+            name = str(props.get("name") or props.get("Name") or props.get("label") or "")[:160]
+            hint = str(props.get("type") or props.get("utility") or props.get("layer") or "")
+            for run in runs:
+                points = clean_utility_points([[c[1], c[0]] for c in lists(run) if isinstance(c, list) and len(c) >= 2])
+                if points:
+                    found.append((hint, name, points))
+    elif ext == "kml":
+        text = data.decode("utf-8-sig", errors="replace")
+        if re.search(r"<!(DOCTYPE|ENTITY)", text, re.I):
+            raise ValueError("KML files with DOCTYPE or ENTITY declarations aren't accepted.")
+        import xml.etree.ElementTree as ET
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError:
+            raise ValueError("That KML file couldn't be read.")
+        local = lambda tag: tag.rsplit("}", 1)[-1]
+        def walk(node, folder):
+            for child in node:
+                tag = local(child.tag)
+                if tag == "Document":
+                    walk(child, folder)
+                elif tag == "Folder":
+                    title = next((c.text or "" for c in child if local(c.tag) == "name"), "")
+                    walk(child, title or folder)
+                elif tag == "Placemark":
+                    name = next((c.text or "" for c in child if local(c.tag) == "name"), "")[:160]
+                    for el in child.iter():
+                        if local(el.tag) == "coordinates" and el.text:
+                            pts = []
+                            for chunk in el.text.split():
+                                parts = chunk.split(",")
+                                if len(parts) >= 2:
+                                    pts.append([parts[1], parts[0]])
+                            points = clean_utility_points(pts)
+                            if points:
+                                found.append((folder, name, points))
+        walk(root, "")
+    else:
+        raise ValueError("Upload a .kml, .geojson or .json file.")
+    lines = []
+    for hint, name, points in found[:UTILITY_MAX_LINES]:
+        kind = guess_utility_type(hint, name) or default_type
+        lines.append((kind, name, points))
+    if not lines:
+        raise ValueError("No lines were found in that file. Export the utilities as lines (LineString).")
+    return lines
+
+
+def utility_reply(message, ok=True, status=200):
+    project = clean_line(request.form.get("project", ""), 160)
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        return jsonify({"ok": ok, "message": message, "utilities": project_utility_data(project) if ok else None}), status
+    flash(message, "success" if ok else "error")
+    return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
+
+
+@app.post("/admin/projects/utilities")
+@admin_required
+@company_feature_required("site_maps")
+def save_project_utility():
+    project = clean_line(request.form.get("project", ""), 160)
+    if not project or project not in company_project_names(current_company_id()):
+        return utility_reply("Choose a project first.", False, 400)
+    kind = request.form.get("utility_type", "")
+    if kind not in UTILITY_TYPES:
+        return utility_reply("Choose a utility type.", False, 400)
+    try:
+        points = clean_utility_points(json.loads(request.form.get("points", "[]")))
+    except (TypeError, json.JSONDecodeError):
+        points = []
+    if not points:
+        return utility_reply("Draw at least two points for the utility line.", False, 400)
+    label = clean_line(request.form.get("label", ""), 160)
+    line_id = request.form.get("id", type=int)
+    if line_id:
+        line = ProjectUtilityLine.query.filter_by(id=line_id, project=project).first()
+        if not line:
+            abort(404)
+    else:
+        if ProjectUtilityLine.query.filter_by(project=project).count() >= UTILITY_MAX_LINES:
+            return utility_reply(f"A project can hold up to {UTILITY_MAX_LINES} utility lines.", False, 400)
+        line = ProjectUtilityLine(project=project)
+        db.session.add(line)
+    line.utility_type, line.label, line.points = kind, label, json.dumps(points)
+    db.session.commit()
+    audit("save_utility_line", "project", project, f"Saved {UTILITY_TYPES[kind][0]} line {label}".strip())
+    return utility_reply(f"{UTILITY_TYPES[kind][0]} line saved.")
+
+
+@app.post("/admin/projects/utilities/<int:line_id>/delete")
+@admin_required
+@company_feature_required("site_maps")
+def delete_project_utility(line_id):
+    line = db.get_or_404(ProjectUtilityLine, line_id)
+    project = line.project
+    if clean_line(request.form.get("project", ""), 160) != project:
+        abort(400)
+    db.session.delete(line)
+    db.session.commit()
+    audit("delete_utility_line", "project", project, f"Deleted utility line {line.label}".strip())
+    return utility_reply("Utility line deleted.")
+
+
+@app.post("/admin/projects/utilities/import")
+@admin_required
+@company_feature_required("site_maps")
+def import_project_utilities():
+    project = clean_line(request.form.get("project", ""), 160)
+    if not project or project not in company_project_names(current_company_id()):
+        return utility_reply("Choose a project first.", False, 400)
+    default_type = request.form.get("utility_type", "other")
+    default_type = default_type if default_type in UTILITY_TYPES else "other"
+    upload = request.files.get("file")
+    if not upload or not upload.filename:
+        return utility_reply("Choose a KML or GeoJSON file to import.", False, 400)
+    data = upload.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        return utility_reply("Utility files can be up to 5 MB.", False, 400)
+    try:
+        lines = parse_utility_file(upload.filename, data, default_type)
+    except ValueError as exc:
+        return utility_reply(str(exc), False, 400)
+    room = UTILITY_MAX_LINES - ProjectUtilityLine.query.filter_by(project=project).count()
+    if room <= 0:
+        return utility_reply(f"A project can hold up to {UTILITY_MAX_LINES} utility lines.", False, 400)
+    for kind, label, points in lines[:room]:
+        db.session.add(ProjectUtilityLine(project=project, utility_type=kind, label=label, points=json.dumps(points)))
+    db.session.commit()
+    count = min(len(lines), room)
+    audit("import_utility_lines", "project", project, f"Imported {count} utility line(s) from {safe_name(upload.filename)}")
+    skipped = len(lines) - count
+    return utility_reply(f"Imported {count} utility line{'' if count == 1 else 's'}."
+                         + (f" {skipped} skipped: the project limit is {UTILITY_MAX_LINES}." if skipped else ""))
+
+
 @app.post("/admin/projects/pins")
 @admin_required
 @company_feature_required("site_maps")
@@ -6865,6 +7117,14 @@ PUBLIC_DEMO_ROUTES = (
 )
 PUBLIC_DEMO_DATES = (date(2026, 11, 6), date(2026, 11, 13), date(2026, 11, 20))
 PUBLIC_DEMO_BOUNDS = ((40.27314, -76.88930), (40.27566, -76.88490))  # south-west, north-east
+PUBLIC_DEMO_UTILITIES = (  # (type, label, points as image fractions x,y)
+    ("electric", "Primary 13.2 kV · underground", [(0.04, 0.12), (0.62, 0.12), (0.96, 0.18), (0.96, 0.9)]),
+    ("water", "Water main · 8\" DI", [(0.02, 0.74), (0.3, 0.74), (0.3, 0.86), (0.98, 0.86)]),
+    ("sewer", "Sanitary sewer · 10\" PVC", [(0.08, 0.94), (0.55, 0.94), (0.98, 0.97)]),
+    ("gas", "Gas service · 2\" PE", [(0.07, 0.04), (0.07, 0.45), (0.2, 0.52)]),
+    ("telecom", "Fibre / telecom duct", [(0.25, 0.22), (0.92, 0.22)]),
+    ("storm", "Storm drain · 12\" RCP", [(0.16, 0.15), (0.16, 0.9)]),
+)
 
 
 def _public_demo_asset(source, name, workdir):
@@ -6947,7 +7207,7 @@ def seed_public_demo(source, reset):
                                                  role="company_admin", status="disabled"))
             owner = User.query.filter_by(username=PUBLIC_DEMO_OWNER_EMAIL).one()
             # 2. Rows to replace, collected before the new ones are added.
-            replaced = [row for model in (ProjectFlightPath, Flight, ProjectSiteMap, ProjectSiteSetup)
+            replaced = [row for model in (ProjectFlightPath, Flight, ProjectSiteMap, ProjectSiteSetup, ProjectUtilityLine)
                         for row in model.query.filter_by(company_id=company.id).all()]
             old_files = [row.filename for row in replaced if getattr(row, "filename", None)]
             for row in replaced:
@@ -6979,6 +7239,9 @@ def seed_public_demo(source, reset):
                                                      name=name, label=label, direction=route_direction,
                                                      points=json.dumps([to_latlng(x, y) for x, y in points]),
                                                      flight_id=flight.id))
+            for kind, label, points in PUBLIC_DEMO_UTILITIES:
+                db.session.add(ProjectUtilityLine(company_id=company.id, project=PUBLIC_DEMO_PROJECT, utility_type=kind,
+                                                  label=label, points=json.dumps([to_latlng(x, y) for x, y in points])))
             # The share keeps its link and code across refreshes.
             access = ProjectAccess.query.filter_by(company_id=company.id, project=PUBLIC_DEMO_PROJECT).first()
             if not access:
