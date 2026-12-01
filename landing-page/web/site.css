@@ -636,3 +636,8 @@ body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .menu{color:#0b
 .home-hero .intro-strip p{font-size:15px;line-height:1.6}
 @media(max-width:1000px){.home-hero h1{font-size:clamp(36px,7vw,64px)}}
 @media(max-width:760px){.home-hero h1{font-size:clamp(32px,9.4vw,46px);letter-spacing:-1.6px}.home-hero .hero-copy p{font-size:16.5px}.home-hero .intro-strip h3{font-size:20px}}
+/* Home: the top section stays pinned while the rest of the page slides up over it */
+.home-hero{position:sticky;top:var(--hero-stick,0px);z-index:0}
+.home-hero>*{opacity:calc(1 - var(--hero-cover,0) * .7);transform:translateY(calc(var(--hero-cover,0) * -28px)) scale(calc(1 - var(--hero-cover,0) * .03));transform-origin:left top;will-change:opacity,transform}
+.home-rest{position:relative;z-index:1;background:#f7f9fa;box-shadow:0 -24px 60px #0007}
+.home-rest>:first-child{border-top-left-radius:0;border-top-right-radius:0}

@@ -141,7 +141,7 @@ let i=0;const step=()=>{if(i>=chars.length){caret.classList.add('tw-done');setTi
 const c=chars[i++];if(c){c.classList.add('tw-shown');c.after(caret)}setTimeout(step,c?(c.textContent===' '?70:42+Math.random()*38):260)};
 setTimeout(step,350)})();
 // Header adapts to what's behind it: dark glass over the black sections, light glass elsewhere.
-(()=>{const nav=document.querySelector('.nav');if(!nav)return;const dark='.capture-split,.capture-security,.footer,.home-hero';let queued=false;
+(()=>{const nav=document.querySelector('.nav');if(!nav)return;const dark='.capture-split,.capture-security,.footer,.home-hero,.home-action';let queued=false;
 const check=()=>{queued=false;const y=nav.getBoundingClientRect().bottom+2;const hit=document.elementsFromPoint(innerWidth/2,y).find(e=>!nav.contains(e));nav.classList.toggle('on-dark',!!hit?.closest(dark))};
 const queue=()=>{if(!queued){queued=true;requestAnimationFrame(check)}};addEventListener('scroll',queue,{passive:true});addEventListener('resize',queue);check()})();
 // Header hides while scrolling down and slides back on any scroll up; always shown near the top,
@@ -154,3 +154,12 @@ const open=nav.querySelector('.nav-links.open')||nav.contains(document.activeEle
 if(y<nav.offsetHeight*1.5||open||up>30)nav.classList.remove('nav-hidden');else if(down>12)nav.classList.add('nav-hidden')};
 addEventListener('scroll',()=>{if(!queued){queued=true;requestAnimationFrame(update)}},{passive:true});
 nav.addEventListener('focusin',()=>nav.classList.remove('nav-hidden'))})();
+// Home: pin the top section (once its bottom reaches the screen bottom) and let the page slide over it;
+// the pinned text eases back as it's covered. Reduced motion keeps the pin without the fade.
+(()=>{const hero=document.querySelector('.home-hero'),rest=document.querySelector('.home-rest');if(!hero||!rest)return;
+const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;let queued=false;
+const size=()=>{const start=document.querySelector('.nav')?.offsetHeight||0;hero.style.setProperty('--hero-stick',Math.min(start,innerHeight-hero.offsetHeight)+'px')};
+const cover=()=>{queued=false;if(calm)return;const t=rest.getBoundingClientRect().top;hero.style.setProperty('--hero-cover',Math.max(0,Math.min(1,1-t/innerHeight)).toFixed(3))};
+const queue=()=>{if(!queued){queued=true;requestAnimationFrame(cover)}};
+size();cover();addEventListener('resize',()=>{size();queue()});addEventListener('scroll',queue,{passive:true});
+if(window.ResizeObserver)new ResizeObserver(()=>{size();queue()}).observe(hero)})();
