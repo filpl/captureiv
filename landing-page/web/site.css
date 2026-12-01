@@ -602,3 +602,7 @@ h1 em,.hero h1 em{color:#1f7bff !important}
 .nav:has(.nav-links.open).on-dark .civ-logo{color:#0b1530 !important}
 .nav:has(.nav-links.open).on-dark .nav-links a:not(.button){color:#243841 !important}
 .nav:has(.nav-links.open).on-dark .menu{color:#0b1530 !important;border-color:#d9dee5 !important;background:#fff}
+/* Hide-on-scroll-down header */
+.nav{transition:transform .38s cubic-bezier(.2,.7,.25,1),background-color .35s ease,border-color .35s ease,box-shadow .35s ease,backdrop-filter .35s ease}
+.nav.nav-hidden{transform:translateY(-100%);box-shadow:none}
+@media(prefers-reduced-motion:reduce){.nav{transition:none}}

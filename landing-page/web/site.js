@@ -144,3 +144,13 @@ setTimeout(step,350)})();
 (()=>{const nav=document.querySelector('.nav');if(!nav)return;const dark='.capture-split,.capture-security,.footer';let queued=false;
 const check=()=>{queued=false;const y=nav.getBoundingClientRect().bottom+2;const hit=document.elementsFromPoint(innerWidth/2,y).find(e=>!nav.contains(e));nav.classList.toggle('on-dark',!!hit?.closest(dark))};
 const queue=()=>{if(!queued){queued=true;requestAnimationFrame(check)}};addEventListener('scroll',queue,{passive:true});addEventListener('resize',queue);check()})();
+// Header hides while scrolling down and slides back on any scroll up; always shown near the top,
+// while the phone menu is open, or when it holds keyboard focus.
+(()=>{const nav=document.querySelector('.nav');if(!nav)return;let last=scrollY,down=0,up=0,queued=false;
+// Distances add up per direction, so small scroll nudges (images loading, layout settling) are ignored.
+const update=()=>{queued=false;const y=Math.max(0,scrollY),d=y-last;last=y;
+if(d>0){down+=d;up=0}else if(d<0){up-=d;down=0}
+const open=nav.querySelector('.nav-links.open')||nav.contains(document.activeElement);
+if(y<nav.offsetHeight*1.5||open||up>30)nav.classList.remove('nav-hidden');else if(down>12)nav.classList.add('nav-hidden')};
+addEventListener('scroll',()=>{if(!queued){queued=true;requestAnimationFrame(update)}},{passive:true});
+nav.addEventListener('focusin',()=>nav.classList.remove('nav-hidden'))})();
