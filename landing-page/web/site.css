@@ -640,3 +640,14 @@ body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .menu{color:#0b
 .home-hero{position:sticky;top:var(--hero-stick,0px);z-index:0}
 .home-rest{position:relative;z-index:1;background:#f7f9fa;box-shadow:0 -24px 60px #0007}
 .home-rest>:first-child{border-top-left-radius:0;border-top-right-radius:0}
+/* Brighter home photo: lighter overlay, darkest only behind the text */
+.home-hero::before{background:linear-gradient(90deg,#05080d9E 0%,#05080d66 40%,#05080d14 75%,#05080d00 100%),linear-gradient(180deg,#05080d40 0%,#05080d00 22%,#05080d00 62%,#05080dA6 100%),url(/hero-workers.jpg) 0% 30%/max(140%,1500px) auto no-repeat,#0c1420}
+@media(max-width:760px){.home-hero::before{background:linear-gradient(180deg,#05080d8C 0%,#05080d59 40%,#05080dB3 100%),url(/hero-workers.jpg) 62% center/cover no-repeat,#0c1420}}
+.home-hero h1,.home-hero .eyebrow,.home-hero .hero-copy p,.home-hero .intro-strip h3,.home-hero .intro-strip p{text-shadow:0 1px 2px #0009,0 2px 18px #0006}
+.home-hero .hero-copy p,.home-hero .intro-strip p{color:#f1f4f8 !important}
+.home-hero .hero-copy p,.home-hero .intro-strip p,.home-hero .eyebrow{text-shadow:0 1px 2px #000c,0 2px 14px #000a}
+.home-hero .eyebrow{color:#a9cbff !important}
+.home-hero .text-link{text-shadow:0 1px 2px #000c}
+body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions .signin-link{color:#fff !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .nav-links a:not(.button),body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions .signin-link,body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo{text-shadow:0 1px 2px #0009,0 1px 12px #0006}
+body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shadow(0 1px 2px #0009)}
