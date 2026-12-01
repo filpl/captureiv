@@ -654,3 +654,8 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 /* Home photo: a little dimmer (between the original and the bright version) */
 .home-hero::before{background:linear-gradient(90deg,#05080dBF 0%,#05080d8C 42%,#05080d33 75%,#05080d14 100%),linear-gradient(180deg,#05080d4D 0%,#05080d00 24%,#05080d00 60%,#05080dB8 100%),url(/hero-workers.jpg) 0% 30%/max(140%,1500px) auto no-repeat,#0c1420}
 @media(max-width:760px){.home-hero::before{background:linear-gradient(180deg,#05080dAD 0%,#05080d7A 40%,#05080dCC 100%),url(/hero-workers.jpg) 62% center/cover no-repeat,#0c1420}}
+/* "See it in action" section: lighter steel blue */
+.home-action{background:linear-gradient(180deg,#2a4878 0%,#30548c 55%,#2b4a7c 100%)}
+.home-action-fade{background:linear-gradient(transparent,#2b4a7c)}
+.home-action-pill{background:#3a5c92;border-color:#4f72a8}
+.home-action p{color:#e3ecf8}
