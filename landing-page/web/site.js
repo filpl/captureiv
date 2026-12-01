@@ -141,7 +141,7 @@ let i=0;const step=()=>{if(i>=chars.length){caret.classList.add('tw-done');setTi
 const c=chars[i++];if(c){c.classList.add('tw-shown');c.after(caret)}setTimeout(step,c?(c.textContent===' '?70:42+Math.random()*38):260)};
 setTimeout(step,350)})();
 // Header adapts to what's behind it: dark glass over the black sections, light glass elsewhere.
-(()=>{const nav=document.querySelector('.nav');if(!nav)return;const dark='.capture-split,.capture-security,.footer';let queued=false;
+(()=>{const nav=document.querySelector('.nav');if(!nav)return;const dark='.capture-split,.capture-security,.footer,.home-hero';let queued=false;
 const check=()=>{queued=false;const y=nav.getBoundingClientRect().bottom+2;const hit=document.elementsFromPoint(innerWidth/2,y).find(e=>!nav.contains(e));nav.classList.toggle('on-dark',!!hit?.closest(dark))};
 const queue=()=>{if(!queued){queued=true;requestAnimationFrame(check)}};addEventListener('scroll',queue,{passive:true});addEventListener('resize',queue);check()})();
 // Header hides while scrolling down and slides back on any scroll up; always shown near the top,

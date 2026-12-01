@@ -606,3 +606,22 @@ h1 em,.hero h1 em{color:#1f7bff !important}
 .nav{transition:transform .38s cubic-bezier(.2,.7,.25,1),background-color .35s ease,border-color .35s ease,box-shadow .35s ease,backdrop-filter .35s ease}
 .nav.nav-hidden{transform:translateY(-100%);box-shadow:none}
 @media(prefers-reduced-motion:reduce){.nav{transition:none}}
+/* Home hero: construction photo under a dark overlay, white text, transparent header on top */
+html,body{overflow-x:clip}
+.home-hero{position:relative;isolation:isolate}
+.home-hero::before{content:"";position:absolute;z-index:-1;top:-90px;bottom:0;left:50%;width:100vw;transform:translateX(-50%);background:linear-gradient(90deg,#05080dE0 0%,#05080dB3 45%,#05080d4D 100%),linear-gradient(180deg,#05080d66 0%,#05080d00 30%,#05080dCC 100%),url(/hero-workers.jpg) 0% 30%/max(140%,1500px) auto no-repeat,#0c1420}
+@media(max-width:760px){.home-hero::before{background:linear-gradient(180deg,#05080dCC 0%,#05080d99 40%,#05080dE6 100%),url(/hero-workers.jpg) 62% center/cover no-repeat,#0c1420}}
+.home-hero h1{color:#fff !important}
+.home-hero h1 em{color:#5aa2ff !important}
+.home-hero .eyebrow{color:#7db4ff !important}
+.home-hero .hero-copy p,.home-hero .intro-strip p{color:#c3ccd6 !important}
+.home-hero .intro-strip h3{color:#fff !important}
+.home-hero .text-link{color:#fff !important;border-color:#fff !important}
+.home-hero .intro-strip,.home-hero .intro-strip article{border-color:#ffffff22 !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo{color:#fff !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .nav-links a:not(.button),body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions .signin-link{color:#e1e7ee !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .nav-links a[aria-current=page]{color:#fff !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .menu{color:#fff !important;border-color:#ffffff40 !important;background:#ffffff14}
+body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .civ-logo{color:#0b1530 !important}
+body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .nav-links a:not(.button){color:#243841 !important}
+body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .menu{color:#0b1530 !important;border-color:#d9dee5 !important;background:#fff}
