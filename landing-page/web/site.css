@@ -654,3 +654,10 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 /* Home photo: a little dimmer (between the original and the bright version) */
 .home-hero::before{background:linear-gradient(90deg,#05080dBF 0%,#05080d8C 42%,#05080d33 75%,#05080d14 100%),linear-gradient(180deg,#05080d4D 0%,#05080d00 24%,#05080d00 60%,#05080dB8 100%),url(/hero-workers.jpg) 0% 30%/max(140%,1500px) auto no-repeat,#0c1420}
 @media(max-width:760px){.home-hero::before{background:linear-gradient(180deg,#05080dAD 0%,#05080d7A 40%,#05080dCC 100%),url(/hero-workers.jpg) 62% center/cover no-repeat,#0c1420}}
+/* Home hero: slightly smaller type */
+.home-hero h1{font-size:clamp(34px,4.6vw,70px);letter-spacing:-2px}
+.home-hero .hero-copy p{font-size:16.5px}
+.home-hero .intro-strip h3{font-size:20px}
+.home-hero .intro-strip p{font-size:14.5px}
+@media(max-width:1000px){.home-hero h1{font-size:clamp(34px,6.2vw,56px)}}
+@media(max-width:760px){.home-hero h1{font-size:clamp(30px,8.4vw,41px);letter-spacing:-1.4px}.home-hero .hero-copy p{font-size:15.5px}.home-hero .intro-strip h3{font-size:18.5px}}
