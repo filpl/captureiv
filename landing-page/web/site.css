@@ -625,3 +625,7 @@ body:has(.home-hero) .nav:not(.is-scrolled) .menu{color:#fff !important;border-c
 body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .civ-logo{color:#0b1530 !important}
 body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .nav-links a:not(.button){color:#243841 !important}
 body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .menu{color:#0b1530 !important;border-color:#d9dee5 !important;background:#fff}
+/* Home headline a little smaller */
+.home-hero h1{font-size:clamp(44px,6.7vw,102px);letter-spacing:-3.2px}
+@media(max-width:1000px){.home-hero h1{font-size:clamp(42px,8.2vw,78px)}}
+@media(max-width:760px){.home-hero h1{font-size:clamp(38px,10.5vw,56px);letter-spacing:-2px}}
