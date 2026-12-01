@@ -154,12 +154,7 @@ const open=nav.querySelector('.nav-links.open')||nav.contains(document.activeEle
 if(y<nav.offsetHeight*1.5||open||up>30)nav.classList.remove('nav-hidden');else if(down>12)nav.classList.add('nav-hidden')};
 addEventListener('scroll',()=>{if(!queued){queued=true;requestAnimationFrame(update)}},{passive:true});
 nav.addEventListener('focusin',()=>nav.classList.remove('nav-hidden'))})();
-// Home: pin the top section (once its bottom reaches the screen bottom) and let the page slide over it;
-// the pinned text eases back as it's covered. Reduced motion keeps the pin without the fade.
+// Home: pin the top section (once its bottom reaches the screen bottom) and let the page slide over it.
 (()=>{const hero=document.querySelector('.home-hero'),rest=document.querySelector('.home-rest');if(!hero||!rest)return;
-const calm=matchMedia('(prefers-reduced-motion: reduce)').matches;let queued=false;
 const size=()=>{const start=document.querySelector('.nav')?.offsetHeight||0;hero.style.setProperty('--hero-stick',Math.min(start,innerHeight-hero.offsetHeight)+'px')};
-const cover=()=>{queued=false;if(calm)return;const t=rest.getBoundingClientRect().top;hero.style.setProperty('--hero-cover',Math.max(0,Math.min(1,1-t/innerHeight)).toFixed(3))};
-const queue=()=>{if(!queued){queued=true;requestAnimationFrame(cover)}};
-size();cover();addEventListener('resize',()=>{size();queue()});addEventListener('scroll',queue,{passive:true});
-if(window.ResizeObserver)new ResizeObserver(()=>{size();queue()}).observe(hero)})();
+size();addEventListener('resize',size);if(window.ResizeObserver)new ResizeObserver(size).observe(hero)})();
