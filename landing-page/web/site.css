@@ -559,24 +559,30 @@ h1 em,.hero h1 em{color:#1f7bff !important}
 .capture-shot.motion-reveal,.software-preview.motion-reveal{transform:translateY(40px) scale(.97);filter:blur(4px);transition-duration:.95s;transition-delay:80ms}
 .capture-shot.motion-reveal.is-visible,.software-preview.motion-reveal.is-visible{transform:none;filter:none}
 @media(max-width:600px){.capture-shot.motion-reveal,.software-preview.motion-reveal{transform:translateY(24px);filter:none;transition-duration:.6s}}
-/* FAQ: black band, centered heading, expandable questions */
-.faq-band{position:relative;background:#06080b;box-shadow:0 0 0 100vmax #06080b;clip-path:inset(0 -100vmax);padding:clamp(72px,9vw,120px) 0;margin-top:clamp(56px,7vw,96px)}
-.faq-head{text-align:center;margin:0 auto clamp(34px,5vw,56px);max-width:860px}
-.faq-eyebrow{display:inline-flex;align-items:center;gap:10px;margin:0;color:#c9d2da;font:500 15px/1 ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace;letter-spacing:.3px}
-.faq-eyebrow .dot{width:7px;height:7px;border-radius:50%;background:#2f8cff;box-shadow:0 0 0 4px #2f8cff26}
-.faq-head h2{margin:18px 0 0;color:#fff;font-size:clamp(34px,5vw,64px);font-weight:600;letter-spacing:-2px;line-height:1.05}
-.faq-list{display:grid;gap:12px;max-width:1080px;margin:0 auto}
-.faq-item{border:1px solid #1c232c;border-radius:12px;background:#0b0e13;transition:border-color .2s,background .2s}
-.faq-item:hover,.faq-item[open]{border-color:#2a3440;background:#0d1117}
-.faq-item summary{display:flex;align-items:center;justify-content:space-between;gap:20px;padding:24px 28px;cursor:pointer;list-style:none;color:#fff;font-size:clamp(16px,1.5vw,19px);font-weight:600;letter-spacing:-.2px}
-.faq-item summary::-webkit-details-marker{display:none}
-.faq-item summary:focus-visible{outline:2px solid #2f8cff;outline-offset:3px;border-radius:12px}
-.faq-item summary i{flex:none;width:10px;height:10px;border-right:2px solid #8b97a3;border-bottom:2px solid #8b97a3;transform:translateY(-3px) rotate(45deg);transition:transform .25s ease,border-color .2s}
-.faq-item[open] summary i{transform:translateY(3px) rotate(-135deg);border-color:#fff}
-.faq-answer{padding:0 28px 24px;animation:faq-open .3s ease}
-.faq-answer p{margin:0;max-width:880px;color:#9aa6b2;font-size:15px;line-height:1.7}
-.faq-answer a{color:#fff;text-decoration:underline;text-decoration-color:#2f8cff;text-underline-offset:3px}
-.faq-answer a:hover{color:#6aa8ff}
-@keyframes faq-open{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
-@media(max-width:600px){.faq-item summary{padding:20px 18px}.faq-answer{padding:0 18px 20px}.faq-head h2{letter-spacing:-1.2px}}
-@media(prefers-reduced-motion:reduce){.faq-answer{animation:none}.faq-item summary i{transition:none}}
+/* FAQ: Capture IV style — sticky heading column, numbered questions on thin rules */
+.civ-faq{margin-bottom:clamp(64px,8vw,112px);display:grid;grid-template-columns:minmax(260px,.8fr) 1.5fr;gap:clamp(36px,6vw,96px);align-items:start;margin-top:clamp(64px,8vw,112px);padding-top:clamp(48px,6vw,72px);border-top:1px solid #dce7ea}
+.civ-faq-side{position:sticky;top:110px}
+.civ-faq-side h2{margin:16px 0 0;color:#142733;font-size:clamp(34px,4.2vw,54px);font-weight:600;letter-spacing:-1.8px;line-height:1.04}
+.civ-faq-side>p:not(.eyebrow){margin:18px 0 0;max-width:330px;color:#5b707a;font-size:16px;line-height:1.6}
+.civ-faq-links{display:flex;align-items:center;flex-wrap:wrap;gap:12px 22px;margin-top:28px}
+.civ-faq-list{border-top:1px solid #dce7ea}
+.civ-faq-item{border-bottom:1px solid #dce7ea;transition:background .2s}
+.civ-faq-item summary{display:grid;grid-template-columns:44px 1fr 22px;align-items:baseline;gap:8px;padding:24px 4px;cursor:pointer;list-style:none}
+.civ-faq-item summary::-webkit-details-marker{display:none}
+.civ-faq-item summary:focus-visible{outline:2px solid #1f7bff;outline-offset:2px;border-radius:6px}
+.civ-faq-num{color:#1f7bff;font:700 11px/1 ui-monospace,'SFMono-Regular',Menlo,Consolas,monospace;letter-spacing:1px}
+.civ-faq-q{color:#142733;font-size:clamp(17px,1.6vw,20px);font-weight:600;letter-spacing:-.3px;line-height:1.35;transition:color .2s}
+.civ-faq-item summary:hover .civ-faq-q{color:#1f7bff}
+.civ-faq-item summary i{position:relative;width:22px;height:22px;align-self:center;transition:transform .3s ease}
+.civ-faq-item summary i:before,.civ-faq-item summary i:after{content:"";position:absolute;left:50%;top:50%;width:14px;height:2px;margin:-1px 0 0 -7px;border-radius:2px;background:#1f7bff}
+.civ-faq-item summary i:after{transform:rotate(90deg)}
+.civ-faq-item[open] summary i{transform:rotate(45deg)}
+.civ-faq-item[open] .civ-faq-q{color:#1f7bff}
+.civ-faq-a{padding:0 30px 26px 56px;animation:civ-faq-open .3s ease}
+.civ-faq-a p{margin:0;color:#526873;font-size:15.5px;line-height:1.7;max-width:640px}
+.civ-faq-a a{color:#142733;text-decoration:underline;text-decoration-color:#1f7bff;text-underline-offset:3px}
+.civ-faq-a a:hover{color:#1f7bff}
+@keyframes civ-faq-open{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+@media(max-width:860px){.civ-faq{grid-template-columns:1fr}.civ-faq-side{position:static}}
+@media(max-width:600px){.civ-faq-item summary{grid-template-columns:34px 1fr 22px;padding:20px 2px}.civ-faq-a{padding:0 8px 22px 44px}}
+@media(prefers-reduced-motion:reduce){.civ-faq-a{animation:none}.civ-faq-item summary i{transition:none}}
