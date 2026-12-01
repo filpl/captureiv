@@ -1,4 +1,4 @@
-const menu=document.querySelector('.menu'),nav=document.querySelector('.nav-links');menu?.addEventListener('click',()=>{const open=menu.getAttribute('aria-expanded')!=='true';menu.setAttribute('aria-expanded',String(open));menu.setAttribute('aria-label',open?'Close menu':'Open menu');nav.classList.toggle('open',open)});const form=document.getElementById('contact-form'),status=document.getElementById('form-status');if(form){const preset=new URLSearchParams(location.search).get('inquiry');if(preset&&[...form.inquiryType.options].some(o=>o.value===preset))form.inquiryType.value=preset;form.addEventListener('submit',async e=>{e.preventDefault();if(!form.reportValidity())return;const button=form.querySelector('button[type=submit]');button.disabled=true;button.textContent='Saving…';status.className='form-status';status.textContent='';try{const values=Object.fromEntries(new FormData(form));const response=await fetch('/api/contact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)});const result=await response.json();if(!response.ok)throw new Error(result.error||'Your inquiry could not be saved. Please try again.');status.classList.add('success');status.textContent='Thank you. Your inquiry has been saved for review. Reference: '+result.id;form.reset()}catch(error){status.classList.add('error');status.textContent=error.message||'Unable to save your inquiry. Please try again.'}finally{button.disabled=false;button.textContent='Submit ↗'}})}
+const menu=document.querySelector('.menu'),nav=document.querySelector('.nav-links');menu?.addEventListener('click',()=>{const open=menu.getAttribute('aria-expanded')!=='true';menu.setAttribute('aria-expanded',String(open));menu.setAttribute('aria-label',open?'Close menu':'Open menu');nav.classList.toggle('open',open)});const form=document.getElementById('contact-form'),status=document.getElementById('form-status');if(form){const preset=new URLSearchParams(location.search).get('inquiry');if(preset&&[...form.inquiryType.options].some(o=>o.value===preset))form.inquiryType.value=preset;form.addEventListener('submit',async e=>{e.preventDefault();if(!form.reportValidity())return;const button=form.querySelector('button[type=submit]');button.disabled=true;button.textContent='Saving…';status.className='form-status';status.textContent='';try{const values=Object.fromEntries(new FormData(form));const response=await fetch('/api/contact',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)});const result=await response.json();if(!response.ok)throw new Error(result.error||'Your inquiry could not be saved. Please try again.');status.classList.add('success');status.textContent='Thank you. Your inquiry has been saved for review. Reference: '+result.id;form.reset()}catch(error){status.classList.add('error');status.textContent=error.message||'Unable to save your inquiry. Please try again.'}finally{button.disabled=false;button.textContent='Submit'}})}
 const teamSize=document.getElementById('team-size');
 if(teamSize){
  let billing='monthly';
@@ -39,7 +39,7 @@ if(siteHeader){
 }
 
 // Reveal page sections and content cards softly as they enter the viewport.
-const revealTargets=document.querySelectorAll('.page-intro,.compact-section > article,.section,.workflow,.statement,.viewer-demo-copy,.viewer-demo,.platform-viewer-showcase,.software-story,.feature-showcase,.feature-card,.page-end,.cta,.client-card,.price-card,.package-card,.capability,.audience,.two-column > article');
+const revealTargets=document.querySelectorAll('.page-intro,.compact-section > article,.section,.workflow,.statement,.viewer-demo-copy,.viewer-demo,.platform-viewer-showcase,.software-story,.feature-showcase,.feature-card,.page-end,.cta,.client-card,.price-card,.package-card,.capability,.audience,.two-column > article,.capture-shot,.software-preview');
 const reducePageMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 if(revealTargets.length&&!reducePageMotion&&'IntersectionObserver'in window){
  const revealObserver=new IntersectionObserver(entries=>entries.forEach(entry=>{if(entry.isIntersecting){entry.target.classList.add('is-visible');revealObserver.unobserve(entry.target)}}),{threshold:.08,rootMargin:'0px 0px -5% 0px'});
@@ -52,7 +52,7 @@ if(viewerDemo){
  const frame=viewerDemo.querySelector('[data-demo-frame]'),access=viewerDemo.querySelector('[data-demo-access]'),enterButton=viewerDemo.querySelector('[data-demo-enter]'),viewer=viewerDemo.querySelector('[data-demo-viewer]'),letters=[...viewerDemo.querySelectorAll('[data-demo-letter]')],status=viewerDemo.querySelector('[data-demo-status]'),message=viewerDemo.querySelector('[data-demo-message]'),title=viewerDemo.querySelector('[data-demo-title]'),popup=viewerDemo.querySelector('[data-demo-popup]'),popupTitle=viewerDemo.querySelector('[data-demo-popup-title]'),closePopup=viewerDemo.querySelector('[data-demo-close]'),cursor=viewerDemo.querySelector('.demo-cursor'),routes=[...viewerDemo.querySelectorAll('[data-demo-route]')],environmentButton=viewerDemo.querySelector('[data-demo-environment]'),environmentLayer=viewerDemo.querySelector('[data-demo-environment-layer]'),environmentHint=viewerDemo.querySelector('[data-demo-note="environment"]'),compareButton=viewerDemo.querySelector('[data-demo-compare-toggle]'),compareHint=viewerDemo.querySelector('[data-demo-note="compare"]'),compareLayer=viewerDemo.querySelector('[data-demo-compare-layer]'),mapCanvas=viewerDemo.querySelector('[data-demo-map]'),compareSlider=viewerDemo.querySelector('[data-demo-compare-slider]'),replayButton=viewerDemo.querySelector('[data-demo-replay]'),code='DEMO';
  const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
  let timers=[],dragFrame=0,environmentTimer=0,compareInteracted=false,environmentCompleted=false;const later=(fn,ms)=>timers.push(setTimeout(fn,ms));const clear=()=>{timers.forEach(clearTimeout);timers=[];cancelAnimationFrame(dragFrame);dragFrame=0;environmentTimer=0};
- const setComparePosition=value=>{const position=Math.max(15,Math.min(85,Number(value)));mapCanvas.style.setProperty('--compare-position',position+'%');compareSlider.value=String(position);compareSlider.setAttribute('aria-valuetext',Math.round(position)+'% reveal of Sep 25, 2026');};
+ const setComparePosition=value=>{const position=Math.max(15,Math.min(85,Number(value)));mapCanvas.style.setProperty('--compare-position',position+'%');compareSlider.value=String(position);compareSlider.setAttribute('aria-valuetext',Math.round(position)+'% reveal of Sep 25, 2025');};
  const placeCursor=(x,y)=>{const parent=viewerDemo.getBoundingClientRect(),left=((x-parent.left-4)/parent.width*100),top=((y-parent.top-2)/parent.height*100);cursor.style.left=left+'%';cursor.style.top=top+'%';viewerDemo.style.setProperty('--demo-click-x',left+'%');viewerDemo.style.setProperty('--demo-click-y',top+'%');};
  const moveCursorTo=target=>{const rect=target.getBoundingClientRect();placeCursor(rect.left+rect.width/2,rect.top+rect.height/2);cursor.style.opacity='1';};
  const placeCursorAtDivider=position=>{const map=mapCanvas.getBoundingClientRect();placeCursor(map.left+map.width*position/100,map.top+map.height*.52);};
@@ -95,3 +95,66 @@ if(platformDemo){
  dateButton.addEventListener('click',openVideo);closeButton.addEventListener('click',()=>{closeVideo();if(!reducedMotion)timer=setTimeout(runDateDemo,1200)});
  if(!reducedMotion){if('IntersectionObserver'in window){observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){runDateDemo();observer.disconnect()}},{threshold:.35});observer.observe(platformDemo)}else runDateDemo()}
 }
+
+/* Cookie consent banner — shown once per visitor, remembered in localStorage.
+   Choice is exposed on <html data-cookie-consent="all|essential"> and window.cookieConsent
+   so any future analytics can gate on it. */
+(function(){
+  var KEY='civ-cookie-consent';
+  var saved=null; try{saved=localStorage.getItem(KEY)}catch(e){}
+  if(saved){document.documentElement.setAttribute('data-cookie-consent',saved);window.cookieConsent=saved;return;}
+  function build(){
+    if(document.querySelector('.cookie-bar'))return;
+    var bar=document.createElement('div');
+    bar.className='cookie-bar';
+    bar.setAttribute('role','dialog');
+    bar.setAttribute('aria-label','Cookie consent');
+    bar.setAttribute('aria-live','polite');
+    bar.innerHTML='<div class="cookie-bar-inner"><p class="cookie-bar-text"><b>We use cookies.</b> Some keep this site working; others help us see how it’s used. Accept all, or keep only the essential ones.</p><div class="cookie-bar-actions"><button type="button" class="cookie-btn cookie-btn-ghost" data-cookie="essential">Essential only</button><button type="button" class="cookie-btn cookie-btn-primary" data-cookie="all">Accept all cookies</button></div></div>';
+    document.body.appendChild(bar);
+    requestAnimationFrame(function(){bar.classList.add('is-in')});
+    function choose(v){
+      try{localStorage.setItem(KEY,v)}catch(e){}
+      document.documentElement.setAttribute('data-cookie-consent',v);
+      window.cookieConsent=v;
+      bar.classList.remove('is-in');
+      setTimeout(function(){if(bar.parentNode)bar.parentNode.removeChild(bar)},320);
+    }
+    var btns=bar.querySelectorAll('[data-cookie]');
+    for(var i=0;i<btns.length;i++){(function(b){b.addEventListener('click',function(){choose(b.getAttribute('data-cookie'))})})(btns[i]);}
+  }
+  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',build);else build();
+})();
+
+// Sound on/off for the walkthrough video (Home and Solutions).
+document.querySelectorAll('.home-action-sound').forEach(b=>{const v=document.getElementById('home-action-vid')||document.getElementById('sol-action-vid');if(!v)return;b.addEventListener('click',()=>{v.muted=!v.muted;const on=!v.muted;b.setAttribute('aria-pressed',String(on));b.setAttribute('aria-label',on?'Turn sound off':'Turn sound on');const tx=b.querySelector('.home-action-sound-tx');if(tx)tx.textContent=on?'Sound on':'Sound off';if(on){const pr=v.play();if(pr&&pr.catch)pr.catch(()=>{});}});});
+// Typed headline: letters appear one by one; the full text keeps its space from the start
+// (no layout shift), screen readers get the whole sentence, and reduced-motion users see it at once.
+(()=>{const h=document.querySelector('[data-typewriter]');if(!h||matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+const original=h.innerHTML,sr=document.createElement('span'),live=document.createElement('span'),caret=document.createElement('span');
+sr.className='tw-sr';const plain=h.cloneNode(true);plain.querySelectorAll('br').forEach(b=>b.replaceWith(' '));sr.textContent=plain.textContent;live.setAttribute('aria-hidden','true');caret.className='tw-caret';caret.setAttribute('aria-hidden','true');
+const chars=[];const build=(from,into)=>from.childNodes.forEach(n=>{if(n.nodeName==='BR'){into.append(document.createElement('br'));chars.push(null);return}
+if(n.nodeType===1){const copy=n.cloneNode(false);into.append(copy);build(n,copy);return}
+for(const c of n.textContent){const s=document.createElement('span');s.className='tw-ch';s.textContent=c;into.append(s);chars.push(s)}});build(h,live);
+h.replaceChildren(sr,live);h.classList.add('tw-on');live.prepend(caret);
+let i=0;const step=()=>{if(i>=chars.length){caret.classList.add('tw-done');setTimeout(()=>{h.classList.remove('tw-on');h.innerHTML=original},1800);return}
+const c=chars[i++];if(c){c.classList.add('tw-shown');c.after(caret)}setTimeout(step,c?(c.textContent===' '?70:42+Math.random()*38):260)};
+setTimeout(step,350)})();
+// Header adapts to what's behind it: dark glass over the black sections, light glass elsewhere.
+(()=>{const nav=document.querySelector('.nav');if(!nav)return;const dark='.capture-split,.capture-security,.footer,.home-hero,.home-action';let queued=false;
+const check=()=>{queued=false;const y=nav.getBoundingClientRect().bottom+2;const hit=document.elementsFromPoint(innerWidth/2,y).find(e=>!nav.contains(e));nav.classList.toggle('on-dark',!!hit?.closest(dark))};
+const queue=()=>{if(!queued){queued=true;requestAnimationFrame(check)}};addEventListener('scroll',queue,{passive:true});addEventListener('resize',queue);check()})();
+// Header hides while scrolling down and slides back on any scroll up; always shown near the top,
+// while the phone menu is open, or when it holds keyboard focus.
+(()=>{const nav=document.querySelector('.nav');if(!nav)return;let last=scrollY,down=0,up=0,queued=false;
+// Distances add up per direction, so small scroll nudges (images loading, layout settling) are ignored.
+const update=()=>{queued=false;const y=Math.max(0,scrollY),d=y-last;last=y;
+if(d>0){down+=d;up=0}else if(d<0){up-=d;down=0}
+const open=nav.querySelector('.nav-links.open')||nav.contains(document.activeElement);
+if(y<nav.offsetHeight*1.5||open||up>30)nav.classList.remove('nav-hidden');else if(down>12)nav.classList.add('nav-hidden')};
+addEventListener('scroll',()=>{if(!queued){queued=true;requestAnimationFrame(update)}},{passive:true});
+nav.addEventListener('focusin',()=>nav.classList.remove('nav-hidden'))})();
+// Home: pin the top section (once its bottom reaches the screen bottom) and let the page slide over it.
+(()=>{const hero=document.querySelector('.home-hero'),rest=document.querySelector('.home-rest');if(!hero||!rest)return;
+const size=()=>{const start=document.querySelector('.nav')?.offsetHeight||0;hero.style.setProperty('--hero-stick',Math.min(start,innerHeight-hero.offsetHeight)+'px')};
+size();addEventListener('resize',size);if(window.ResizeObserver)new ResizeObserver(size).observe(hero)})();
