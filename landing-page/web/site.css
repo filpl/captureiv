@@ -133,8 +133,8 @@ html{scroll-padding-top:88px}body{background:var(--paper);color:var(--ink);backg
 @media(prefers-reduced-motion:reduce){.demo-access-screen,.demo-viewer-screen,.demo-route,.demo-cursor{transition:none}.demo-media-popup{animation:none}.demo-pointer-click .demo-cursor{animation:none}}
 
 /* Translucent, responsive site navigation with a compact scrolled state. */
-.nav{background:rgba(15,33,43,.76)!important;border-color:#ffffff20;box-shadow:0 8px 30px #10212a20;backdrop-filter:blur(18px) saturate(150%);-webkit-backdrop-filter:blur(18px) saturate(150%);transition:background .24s ease,border-color .24s ease,box-shadow .24s ease}
-.nav.is-scrolled{background:rgba(255,255,255,.95)!important;border-color:#dce7ea;box-shadow:0 6px 24px #17303b14}
+.nav{border-color:#ffffff20}
+.nav.is-scrolled{border-color:#dce7ea}
 .nav .wrap{height:74px;transition:height .24s ease}
 .nav.is-scrolled .wrap{height:66px}
 .nav .logo-lockup{color:#f4fafb}.nav .logo-lockup .iv{color:#72e0cf}
@@ -390,7 +390,7 @@ html{scroll-padding-top:88px}body{background:var(--paper);color:var(--ink);backg
 
 /* ===== Capture IV brand lock: white nav, C-mark logo, blue accents (match live site) ===== */
 :root{--blue:#1f7bff}
-.nav{background:#ffffff !important;border-bottom:1px solid #e9ecf1 !important;box-shadow:0 1px 0 #eff2f6 !important;backdrop-filter:none !important;-webkit-backdrop-filter:none !important}
+.nav{border-bottom:1px solid transparent}
 .nav-links a{color:#3b4654 !important;border-bottom-color:transparent}
 .nav-links a:hover{color:#0b1530 !important}
 .nav-links a[aria-current=page]{color:#0b1530 !important;border-bottom:2px solid #1f7bff !important}
@@ -586,3 +586,19 @@ h1 em,.hero h1 em{color:#1f7bff !important}
 @media(max-width:860px){.civ-faq{grid-template-columns:1fr}.civ-faq-side{position:static}}
 @media(max-width:600px){.civ-faq-item summary{grid-template-columns:34px 1fr 22px;padding:20px 2px}.civ-faq-a{padding:0 8px 22px 44px}}
 @media(prefers-reduced-motion:reduce){.civ-faq-a{animation:none}.civ-faq-item summary i{transition:none}}
+/* Transparent header: clear over the top of the page, frosted glass once the page scrolls */
+.nav{background:transparent;border-bottom-color:transparent;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none;transition:background-color .35s ease,border-color .35s ease,box-shadow .35s ease,backdrop-filter .35s ease}
+.nav.is-scrolled{background:#ffffffad;border-bottom-color:#dce7ea80;box-shadow:0 8px 28px #0b15301a;backdrop-filter:saturate(170%) blur(18px);-webkit-backdrop-filter:saturate(170%) blur(18px)}
+.nav:has(.nav-links.open){background:#fffffff5;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px)}
+@supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))){.nav.is-scrolled{background:#fffffff0}}
+@media(prefers-reduced-motion:reduce){.nav{transition:none}}
+.nav.on-dark.is-scrolled{background:#06080ba6;border-bottom-color:#ffffff14;box-shadow:0 8px 28px #0006}
+.nav.on-dark .civ-logo{color:#fff !important}
+.nav.on-dark .nav-links a:not(.button),.nav.on-dark .nav-actions .signin-link{color:#d7dee6 !important}
+.nav.on-dark .nav-links a[aria-current=page]{color:#fff !important}
+.nav.on-dark .menu{color:#fff !important;border-color:#ffffff33 !important;background:#ffffff10}
+.nav .civ-logo,.nav .nav-links a,.nav .signin-link,.nav .menu{transition:color .35s ease,border-color .35s ease,background-color .35s ease}
+.nav:has(.nav-links.open).on-dark{background:#fffffff5}
+.nav:has(.nav-links.open).on-dark .civ-logo{color:#0b1530 !important}
+.nav:has(.nav-links.open).on-dark .nav-links a:not(.button){color:#243841 !important}
+.nav:has(.nav-links.open).on-dark .menu{color:#0b1530 !important;border-color:#d9dee5 !important;background:#fff}
