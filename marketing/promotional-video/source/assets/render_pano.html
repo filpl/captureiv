@@ -1,0 +1,118 @@
+<!doctype html>
+<!-- Renders an equirectangular 360° image from inside the sample GLB (served next to ./three/).
+     Query: ?x=..&y=..&z=..&yaw=..  Result is left in window.PANO (data URL). -->
+<html><head><meta charset="utf-8">
+<script type="importmap">{"imports":{"three":"./three/three.module.min.js","three/addons/":"./three/addons/"}}</script>
+</head><body style="margin:0">
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+const q = new URLSearchParams(location.search);
+const pos = new THREE.Vector3(+q.get('x') || 24, +q.get('y') || 1.6, +q.get('z') || 6);
+const W = 4096, H = 2048;
+const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: true });
+renderer.setSize(W, H, false);
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.05;
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+document.body.append(renderer.domElement);
+
+const scene = new THREE.Scene();
+// sky dome: vertical gradient
+const sky = new THREE.Mesh(new THREE.SphereGeometry(900, 48, 24), new THREE.ShaderMaterial({
+  side: THREE.BackSide, depthWrite: false,
+  vertexShader: 'varying vec3 v; void main(){ v = normalize(position); gl_Position = projectionMatrix*modelViewMatrix*vec4(position,1.); }',
+  fragmentShader: `varying vec3 v; void main(){ float h = v.y;
+    vec3 top = vec3(0.22,0.45,0.78), hor = vec3(0.86,0.90,0.95), gnd = vec3(0.36,0.32,0.27);
+    vec3 c = h > 0. ? mix(hor, top, pow(h, .55)) : mix(hor, gnd, pow(-h, .35));
+    gl_FragColor = vec4(c, 1.); }`,
+}));
+scene.add(sky);
+// distant city blocks for context
+let rnd = (s => () => (s = (s * 16807) % 2147483647) / 2147483647)(42);
+const cityMat = new THREE.MeshStandardMaterial({ color: 0x9aa6b4, roughness: .9 });
+for (let i = 0; i < 160; i++) {
+  const a = rnd() * Math.PI * 2, r = 120 + rnd() * 260, h = 8 + rnd() * rnd() * 90, w = 12 + rnd() * 26;
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, w), cityMat);
+  m.position.set(24 + Math.cos(a) * r, h / 2, 12 + Math.sin(a) * r); scene.add(m);
+}
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(2000, 2000), new THREE.MeshStandardMaterial({ color: 0x6b6256, roughness: 1 }));
+ground.rotation.x = -Math.PI / 2; ground.position.y = -0.41; ground.receiveShadow = true; scene.add(ground);
+
+scene.add(new THREE.HemisphereLight(0xdfeaff, 0x8a8070, 1.35), new THREE.AmbientLight(0xffffff, .25));
+const sun = new THREE.DirectionalLight(0xfff1dc, 2.6);
+sun.position.set(80, 70, 60); sun.target.position.set(24, 0, 12);
+sun.castShadow = true; sun.shadow.mapSize.set(4096, 4096);
+Object.assign(sun.shadow.camera, { left: -60, right: 60, top: 60, bottom: -60, near: 1, far: 300 });
+sun.shadow.bias = -0.0004;
+scene.add(sun, sun.target);
+// work lights under the slab
+for (const [x, z] of [[8, 5], [24, 5], [40, 5], [8, 19], [40, 19], [24, 12]]) {
+  const l = new THREE.PointLight(0xfff2d8, 7, 14, 1.6); l.position.set(x, 3.2, z); scene.add(l);
+  const fix = new THREE.Mesh(new THREE.BoxGeometry(1.2, .08, .3), new THREE.MeshBasicMaterial({ color: 0xfff6e6 }));
+  fix.position.set(x, 3.62, z); scene.add(fix);
+}
+
+const gltf = await new GLTFLoader().loadAsync('./harbor-street-offices.glb');
+// concrete / drywall get a procedural noise texture so surfaces read as real materials
+function noiseTex(base, amp, scale) {
+  const c = document.createElement('canvas'); c.width = c.height = 512; const g = c.getContext('2d');
+  const img = g.createImageData(512, 512);
+  for (let i = 0; i < 512 * 512; i++) {
+    const x = i % 512, y = (i / 512) | 0;
+    const n = (Math.sin(x * .05 + Math.sin(y * .031) * 3) + Math.sin(y * .043 + Math.sin(x * .027) * 2)) * .08 + (rnd() - .5) * .7;
+    const v = 1 + n * amp;
+    img.data[i * 4] = img.data[i * 4 + 1] = img.data[i * 4 + 2] = Math.max(0, Math.min(255, 228 * v)); img.data[i * 4 + 3] = 255;
+  }
+  g.putImageData(img, 0, 0);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(scale, scale); t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+const tex = { concrete: noiseTex(0, .09, 1), ground: noiseTex(0, .18, 1) };
+gltf.scene.traverse((o) => {
+  if (!o.isMesh) return;
+  o.castShadow = true; o.receiveShadow = true;
+  const name = o.material.name;
+  if (tex[name]) { o.material.map = tex[name]; o.material.needsUpdate = true; }
+});
+// world-space UVs for textured boxes
+gltf.scene.traverse((o) => {
+  if (!o.isMesh || !tex[o.material.name]) return;
+  const p = o.geometry.attributes.position, n = o.geometry.attributes.normal, uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) {
+    const ax = Math.abs(n.getX(i)), ay = Math.abs(n.getY(i));
+    const [u, v] = ay > .5 ? [p.getX(i), p.getZ(i)] : ax > .5 ? [p.getZ(i), p.getY(i)] : [p.getX(i), p.getY(i)];
+    uv[i * 2] = u / 6; uv[i * 2 + 1] = v / 6;
+  }
+  o.geometry.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+});
+// site clutter: drywall pallets, a scissor lift, cable spools
+const box = (w, h, d, color, x, y, z, ry = 0) => { const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), new THREE.MeshStandardMaterial({ color, roughness: .85 })); m.position.set(x, y + h / 2, z); m.rotation.y = ry; m.castShadow = m.receiveShadow = true; scene.add(m); return m; };
+for (const [x, z, r] of [[20, 3, .1], [21.4, 3.2, -.05], [29, 8, .3], [6, 7, 0]]) { box(2.4, .12, 1.2, 0x8a6a45, x, .3, z, r); box(2.4, .6, 1.2, 0xe9e6df, x, .42, z, r); }
+box(2.3, 1.1, 1.1, 0xe2611b, 27, .3, 3.5, .5); box(2.2, .08, 1.0, 0x333333, 27, 2.6, 3.5, .5);
+for (const [x, z] of [[27, 3.5]]) for (const dx of [-1, 1]) box(.06, 1.2, .06, 0x333333, x + dx * .9, 1.4, z);
+for (const [x, z] of [[11, 2.5], [12, 2.2]]) { const s = new THREE.Mesh(new THREE.CylinderGeometry(.5, .5, .5, 24), new THREE.MeshStandardMaterial({ color: 0x6b4b2e, roughness: .9 })); s.position.set(x, .55, z); s.rotation.x = Math.PI / 2; s.castShadow = true; scene.add(s); }
+scene.add(gltf.scene);
+
+const cubeRT = new THREE.WebGLCubeRenderTarget(2048, { colorSpace: THREE.SRGBColorSpace, generateMipmaps: false });
+const cubeCam = new THREE.CubeCamera(0.05, 2000, cubeRT);
+cubeCam.position.copy(pos);
+scene.add(cubeCam);
+cubeCam.update(renderer, scene);
+
+const yaw = (+q.get('yaw') || 0) * Math.PI / 180;
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), new THREE.ShaderMaterial({
+  uniforms: { env: { value: cubeRT.texture }, yaw: { value: yaw } },
+  vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
+  fragmentShader: `uniform samplerCube env; uniform float yaw; varying vec2 vUv;
+    void main(){ float lon = (vUv.x - .5) * 6.2831853 + yaw; float lat = (vUv.y - .5) * 3.1415926;
+      vec3 d = vec3(cos(lat) * sin(lon), sin(lat), -cos(lat) * cos(lon));
+      gl_FragColor = textureCube(env, vec3(-d.x, d.y, d.z)); }`,
+}));
+const flat = new THREE.Scene(); flat.add(quad);
+renderer.toneMapping = THREE.NoToneMapping;
+renderer.render(flat, new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1));
+window.PANO = renderer.domElement.toDataURL('image/jpeg', 0.92);
+</script></body></html>

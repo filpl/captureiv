@@ -1,0 +1,13 @@
+[
+  {"id": "open",      "text": "Every project tells a story. Capture IV captures all of it."},
+  {"id": "dashboard", "text": "One workspace for every project. Walkthroughs, drone flights, files, and client access, at a glance."},
+  {"id": "drone",     "text": "Fly the site. Map every route on your aerial imagery, and compare progress, flight by flight."},
+  {"id": "photos",    "text": "Pin progress photos exactly where they were taken."},
+  {"id": "pano",      "text": "Walk the site in three-sixty, from anywhere."},
+  {"id": "drawings",  "text": "Every capture lives on your drawings. Zoom, pan, and move through time."},
+  {"id": "model",     "text": "Switch to 3D, and see each capture placed inside your building model."},
+  {"id": "scan",      "text": "Bring in laser scans, and explore, measure, and overlay millions of points."},
+  {"id": "video",     "text": "Upload, tag, and share your entire video library."},
+  {"id": "client",    "text": "Then share it all. Clients get a secure, read-only project viewer, with no account required."},
+  {"id": "end",       "text": "Capture IV. One platform. Complete project visibility."}
+]

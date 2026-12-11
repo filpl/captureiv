@@ -1,0 +1,336 @@
+<!doctype html>
+<!-- Capture IV promo: motion-graphics compositor. Every frame is rendered by renderAt(t) and captured by
+     render_frames.js at 3840x2160 (1920x1080 CSS px at device scale 2). Screens are real app captures. -->
+<html><head><meta charset="utf-8"><title>Capture IV promo</title>
+<style>
+@font-face { font-family: Manrope; font-weight: 200 800; src: url(fonts/manrope-latin.woff2) format('woff2'); }
+:root { --navy: #060b16; --navy2: #0b1530; --blue: #2f8cff; --blue2: #67b0ff; --ink: #eef3fb; --mute: #8fa1bd; }
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: 1920px; height: 1080px; overflow: hidden; background: var(--navy); }
+body { font-family: 'Inter Display', Inter, system-ui, sans-serif; color: var(--ink); -webkit-font-smoothing: antialiased; }
+#stage { position: absolute; inset: 0; overflow: hidden; background: radial-gradient(120% 90% at 70% 40%, #10203f 0%, #08101f 45%, #04070d 100%); }
+#grid { position: absolute; inset: -20%; background-image: linear-gradient(rgba(120,160,255,.055) 1px, transparent 1px), linear-gradient(90deg, rgba(120,160,255,.055) 1px, transparent 1px); background-size: 64px 64px; transform: perspective(900px) rotateX(58deg) translateY(28%); transform-origin: 50% 100%; mask-image: linear-gradient(to top, rgba(0,0,0,.9), transparent 70%); }
+.glow { position: absolute; border-radius: 50%; filter: blur(90px); opacity: .55; mix-blend-mode: screen; }
+#g1 { width: 900px; height: 900px; background: #1b4fd8; }
+#g2 { width: 700px; height: 700px; background: #0d7bd6; }
+.scene { position: absolute; inset: 0; visibility: hidden; will-change: transform, opacity, filter; }
+.full { position: absolute; inset: 0; overflow: hidden; }
+.full img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; object-fit: cover; transform-origin: 0 0; }
+.win { position: absolute; border-radius: 18px; overflow: hidden; background: #0d1422;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.09), 0 40px 120px rgba(0,0,0,.65), 0 0 120px rgba(47,140,255,.16); transform-style: preserve-3d; }
+.win img { position: absolute; left: 0; top: 0; width: 100%; height: 100%; transform-origin: 0 0; }
+.win::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
+  background: linear-gradient(125deg, rgba(255,255,255,.10) 0%, rgba(255,255,255,0) 32%); }
+.copy { position: absolute; left: 120px; width: 640px; }
+.eyebrow { font: 600 17px/1 Inter, sans-serif; letter-spacing: .26em; text-transform: uppercase; color: var(--blue2); display: flex; align-items: center; gap: 14px; }
+.eyebrow i { display: inline-block; width: 34px; height: 2px; background: var(--blue); }
+.headline { margin-top: 26px; font-weight: 650; font-size: 76px; line-height: 1.02; letter-spacing: -.035em; }
+.headline em { font-style: normal; color: var(--blue2); }
+.sub { margin-top: 26px; max-width: 600px; font: 400 23px/1.45 Inter, sans-serif; color: var(--mute); letter-spacing: -.005em; }
+.chips { margin-top: 30px; display: flex; gap: 12px; flex-wrap: wrap; }
+.chip { font: 600 15px/1 Inter, sans-serif; letter-spacing: .06em; padding: 10px 16px; border-radius: 999px; color: #cfe2ff; border: 1px solid rgba(103,176,255,.35); background: rgba(47,140,255,.10); }
+.line { display: block; overflow: hidden; }
+.line > span { display: inline-block; will-change: transform; }
+#hud { position: absolute; left: 120px; top: 84px; font: 600 15px/1 Inter, sans-serif; letter-spacing: .28em; color: rgba(238,243,251,.55); display: flex; gap: 18px; align-items: center; }
+#hud b { color: var(--blue2); font-weight: 600; }
+#hud .bar { width: 160px; height: 2px; background: rgba(255,255,255,.14); position: relative; }
+#hud .bar i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--blue); }
+#sweep { position: absolute; top: -30%; height: 160%; width: 520px; background: linear-gradient(90deg, transparent, rgba(140,195,255,.0) 20%, rgba(170,210,255,.38) 50%, rgba(140,195,255,0) 80%, transparent); transform: rotate(14deg); mix-blend-mode: screen; filter: blur(8px); }
+#flash { position: absolute; inset: 0; background: #cfe4ff; mix-blend-mode: screen; opacity: 0; }
+#vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(120% 100% at 50% 50%, transparent 55%, rgba(0,0,0,.55) 100%); }
+#letterbox { position: absolute; inset: 0; pointer-events: none; }
+.kicker { position: absolute; left: 120px; bottom: 150px; font-weight: 650; font-size: 96px; letter-spacing: -.04em; line-height: 1; text-shadow: 0 6px 40px rgba(0,0,0,.5); }
+.scrim { position: absolute; inset: 0; background: linear-gradient(90deg, rgba(4,8,16,.78) 0%, rgba(4,8,16,.35) 45%, rgba(4,8,16,.05) 70%), linear-gradient(0deg, rgba(4,8,16,.7), transparent 45%); }
+.logo { display: inline-flex; align-items: center; gap: .07em; font: 800 150px/1 Manrope, sans-serif; letter-spacing: -.035em; color: #fff; }
+.logo svg { width: .78em; height: .75em; fill: var(--blue); margin-right: -4px; transform: translateY(.04em); overflow: visible; }
+.logo b { color: var(--blue); font-weight: 800; margin-left: -2px; }
+.tag1 { font: 700 30px/1 Inter, sans-serif; letter-spacing: .32em; color: #fff; }
+.tag2 { font: 500 26px/1 Inter, sans-serif; letter-spacing: .12em; color: var(--mute); }
+.tag2 b { color: #fff; font-weight: 700; letter-spacing: .2em; }
+.center { position: absolute; left: 0; right: 0; text-align: center; }
+.note { position: absolute; font: 500 15px/1.3 Inter, sans-serif; color: rgba(200,214,236,.55); letter-spacing: .02em; }
+.ring { position: absolute; border-radius: 50%; border: 2px solid rgba(103,176,255,.8); box-shadow: 0 0 30px rgba(47,140,255,.6); }
+</style></head>
+<body><div id="stage">
+  <div id="grid"></div><div class="glow" id="g1"></div><div class="glow" id="g2"></div>
+  <div id="scenes"></div>
+  <div id="hud"><span id="hud-n">01</span><span class="bar"><i id="hud-bar"></i></span><span id="hud-label"></span></div>
+  <div id="sweep"></div><div id="flash"></div><div id="vignette"></div>
+</div>
+<script>
+// ------------------------------------------------------------------ timing (seconds)
+const FPS = 30;
+const VO = window.VO_DURATIONS || {};
+const T = { intro: 0, logo: 6.5, dashboard: 8.0, drone: 16.0, photos: 23.5, pano: 28.0, drawings: 33.0,
+            model: 39.0, scan: 45.0, video: 51.5, client: 56.0, outro: 64.0, end: 73.5 };
+const ORDER = ['intro', 'logo', 'dashboard', 'drone', 'photos', 'pano', 'drawings', 'model', 'scan', 'video', 'client', 'outro'];
+const FEATURES = ['dashboard', 'drone', 'photos', 'pano', 'drawings', 'model', 'scan', 'video', 'client'];
+const LABELS = { dashboard: 'Dashboard', drone: 'Drone mapping', photos: 'Progress photos', pano: '360° documentation',
+  drawings: '2D drawings', model: '3D BIM viewer', scan: 'Laser scanning', video: 'Video', client: 'Client viewer' };
+const OUT = 0.4; // outgoing overlap
+const SEQ_FPS = 20;
+const SEQ = { 'seq-plan-zoom': 60, 'seq-pano': 96, 'seq-model': 96, 'seq-scan': 96, 'seq-media': 48 };
+
+// ------------------------------------------------------------------ helpers
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, k) => a + (b - a) * k;
+const seg = (t, a, b) => clamp((t - a) / (b - a));
+const eOut = (k) => 1 - Math.pow(1 - k, 3);
+const eExpo = (k) => (k >= 1 ? 1 : 1 - Math.pow(2, -10 * k));
+const eIO = (k) => (k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2);
+const $ = (s, r = document) => r.querySelector(s);
+const h = (html) => { const d = document.createElement('div'); d.innerHTML = html.trim(); return d.firstElementChild; };
+const scenes = {};
+const pending = [];
+function img(src) { const i = new Image(); i.decoding = 'sync'; i.src = src; pending.push(i.decode().catch(() => console.log('missing', src))); return i; }
+
+// camera over an image inside a frame: k = {s, x, y}: zoom s around focus point (x,y in 0..1 of image)
+function camera(el, k) {
+  const W = el.parentElement.clientWidth, H = el.parentElement.clientHeight;
+  const s = k.s; const tx = W / 2 - k.x * W * s; const ty = H / 2 - k.y * H * s;
+  const minTx = W - W * s, minTy = H - H * s;
+  el.style.transform = `translate(${clamp(tx, minTx, 0)}px, ${clamp(ty, minTy, 0)}px) scale(${s})`;
+}
+const keyframes = (t, frames) => { // frames: [[time, {s,x,y}], ...] eased in-out between keys
+  if (t <= frames[0][0]) return frames[0][1];
+  for (let i = 1; i < frames.length; i++) {
+    const [t1, b] = frames[i], [t0, a] = frames[i - 1];
+    if (t <= t1) { const k = eIO(seg(t, t0, t1)); return { s: lerp(a.s, b.s, k), x: lerp(a.x, b.x, k), y: lerp(a.y, b.y, k) }; }
+  }
+  return frames[frames.length - 1][1];
+};
+
+// text block with staggered line reveal
+function copy({ eyebrow, headline, sub, chips, top = 330, width = 640 }) {
+  const lines = headline.split('|').map((l) => `<span class="line"><span>${l}</span></span>`).join('');
+  return h(`<div class="copy" style="top:${top}px;width:${width}px">
+    <div class="eyebrow"><span class="line"><span><i></i> ${eyebrow}</span></span></div>
+    <div class="headline">${lines}</div>
+    ${sub ? `<div class="sub"><span class="line"><span>${sub}</span></span></div>` : ''}
+    ${chips ? `<div class="chips">${chips.map((c) => `<span class="chip">${c}</span>`).join('')}</div>` : ''}</div>`);
+}
+function animateCopy(el, t, dur) {
+  const parts = [...el.querySelectorAll('.line > span'), ...el.querySelectorAll('.chip')];
+  parts.forEach((p, i) => {
+    const k = eExpo(seg(t, .25 + i * .09, .95 + i * .09));
+    const out = seg(t, dur - .35, dur);
+    p.style.transform = `translateY(${(1 - k) * 110 - out * 30}%)`;
+    p.style.opacity = (k * (1 - out)).toFixed(3);
+    p.style.filter = `blur(${((1 - k) * 8).toFixed(2)}px)`;
+  });
+}
+function win(src, { x, y, w, hgt }) {
+  const el = h(`<div class="win" style="left:${x}px;top:${y}px;width:${w}px;height:${hgt}px"></div>`);
+  const i = img(src); el.append(i); return { el, i };
+}
+
+// ------------------------------------------------------------------ build scenes
+const root = $('#scenes');
+function scene(name) { const el = h(`<div class="scene" id="s-${name}"></div>`); root.append(el); scenes[name] = { el }; return scenes[name]; }
+
+{ // intro: cinematic b-roll + kinetic type
+  const s = scene('intro');
+  s.shots = ['photos/service-drone.jpg', 'photos/client-progress.jpg', 'photos/construction-aerial.jpg'].map((src) => {
+    const f = h('<div class="full"></div>'); const i = img(src); f.append(i); s.el.append(f); return { f, i };
+  });
+  s.el.append(h('<div class="scrim"></div>'));
+  s.k1 = h('<div class="kicker" style="bottom:200px"><span class="line"><span>Every project</span></span><span class="line"><span>tells a story.</span></span></div>');
+  s.k2 = h('<div class="kicker" style="bottom:200px"><span class="line"><span>Capture IV</span></span><span class="line"><span>captures <span style="color:var(--blue2)">all of it.</span></span></span></div>');
+  s.el.append(s.k1, s.k2);
+}
+{ // logo sting
+  const s = scene('logo');
+  s.logo = h(`<div class="center" style="top:440px"><span class="logo"><svg viewBox="0 0 104 100"><path d="M25 0H104L77 27H30V73H77L104 100H25L0 76V24Z"/></svg><span>apture&nbsp;<b>IV</b></span></span></div>`);
+  s.el.append(s.logo);
+}
+const split = (name, src, copyOpts, frame = { x: 790, y: 200, w: 1040, hgt: 585 }) => {
+  const s = scene(name); s.w = win(src, frame); s.copy = copy(copyOpts); s.el.append(s.w.el, s.copy); return s;
+};
+split('dashboard', 'cap/dashboard.png', { eyebrow: 'Project dashboard', headline: 'Every project.|<em>One view.</em>',
+  sub: 'Walkthroughs, drone flights, files and client access, at a glance.' });
+{
+  const s = split('drone', 'cap/viewer-map.png', { eyebrow: 'Drone mapping', headline: 'Map every|<em>flight.</em>',
+    sub: 'Routes on your aerial imagery. Compare progress date by date.', chips: ['Flight routes', 'Compare dates', 'Utility layers'] });
+  s.w2 = img('cap/viewer-utilities.png'); s.w3 = img('cap/viewer-flight.png'); s.w4 = img('cap/viewer-compare.png');
+  for (const i of [s.w2, s.w3, s.w4]) { i.style.opacity = 0; s.w.el.append(i); }
+}
+split('photos', 'cap/capture-photos.png', { eyebrow: 'Progress photos', headline: 'Pinned where|<em>they were taken.</em>',
+  sub: 'Photo locations and site areas on a coverage map.' });
+split('pano', 'cap/seq-pano/0000.jpg', { eyebrow: '360° documentation', headline: 'Walk the site|<em>from anywhere.</em>',
+  sub: 'Immersive 360° captures, located on the plan.' });
+{
+  const s = split('drawings', 'cap/walk-plan-all.png', { eyebrow: 'Interactive 2D drawings', headline: 'Captures on|<em>your plans.</em>',
+    sub: 'Zoom, pan and move through every capture date.' });
+  s.seq = img('cap/seq-plan-zoom/0000.jpg'); s.seq.style.opacity = 0; s.w.el.append(s.seq);
+}
+split('model', 'cap/seq-model/0000.jpg', { eyebrow: '3D BIM model viewer', headline: 'See every capture|<em>in 3D.</em>',
+  sub: 'Upload GLB models exported from your BIM tools.' });
+split('scan', 'cap/seq-scan/0000.jpg', { eyebrow: 'Laser scanning & point clouds', headline: 'Millions of points.|<em>Measured.</em>',
+  sub: 'Explore, measure and overlay scans on the site map.', chips: ['LAS', 'LAZ', 'E57'] });
+{
+  const s = split('video', 'cap/media.png', { eyebrow: 'Video documentation', headline: 'Your site,|<em>on record.</em>',
+    sub: 'Upload, tag and share your whole video library.' });
+  s.seq = img('cap/seq-media/0000.jpg'); s.seq.style.opacity = 0; s.w.el.append(s.seq);
+}
+{
+  const s = split('client', 'cap/viewer-access-typed.png', { eyebrow: 'Client viewer & sharing', headline: 'Share it|<em>securely.</em>',
+    sub: 'A read-only project viewer for clients. No account required.' });
+  s.w2 = img('cap/viewer-overview.png'); s.w3 = img('cap/viewer-walk.png');
+  for (const i of [s.w2, s.w3]) { i.style.opacity = 0; s.w.el.append(i); }
+}
+{ // outro / end card
+  const s = scene('outro');
+  s.logo = h(`<div class="center" style="top:330px"><span class="logo" style="font-size:140px"><svg viewBox="0 0 104 100"><path d="M25 0H104L77 27H30V73H77L104 100H25L0 76V24Z"/></svg><span>apture&nbsp;<b>IV</b></span></span></div>`);
+  s.t1 = h('<div class="center tag1" style="top:575px"><span class="line"><span>ONE PLATFORM. COMPLETE PROJECT VISIBILITY.</span></span></div>');
+  s.rule = h('<div style="position:absolute;left:50%;top:648px;height:1px;width:520px;margin-left:-260px;background:linear-gradient(90deg,transparent,rgba(103,176,255,.7),transparent)"></div>');
+  s.t2 = h('<div class="center tag2" style="top:690px"><span class="line"><span><b>CAPTURE IV</b> — Capture Every Detail.</span></span></div>');
+  s.el.append(s.logo, s.t1, s.rule, s.t2);
+}
+
+// ------------------------------------------------------------------ per-frame animation
+const seqSrc = (name, t, start = 0) => { const n = SEQ[name]; const f = clamp(Math.floor((t - start) * SEQ_FPS), 0, n - 1); return `cap/${name}/${String(f).padStart(4, '0')}.jpg`; };
+async function setSrc(i, src) { if (i.dataset.src === src) return; i.dataset.src = src; i.src = src; try { await i.decode(); } catch (e) { console.log('decode', src); } }
+
+function windowMotion(s, t, dur, { from = -14, to = -5, z0 = 0.9, z1 = 1.0 } = {}) {
+  const kin = eExpo(seg(t, 0, .9));
+  const drift = seg(t, 0, dur);
+  const ry = lerp(from, to, kin) + drift * 2.5;
+  const sc = lerp(z0, z1, kin) + drift * .035;
+  const ty = (1 - kin) * 90;
+  s.w.el.style.transform = `perspective(2200px) translateY(${ty}px) rotateY(${ry}deg) rotateX(${(1 - kin) * 6}deg) scale(${sc})`;
+  s.w.el.style.opacity = clamp(kin * 1.4);
+}
+
+const anim = {
+  async intro(s, t) {
+    const cuts = [0, 2.1, 4.2, 6.6];
+    s.shots.forEach((sh, i) => {
+      const a = cuts[i], b = cuts[i + 1];
+      const on = t >= a && t < b + .25;
+      sh.f.style.visibility = on ? 'visible' : 'hidden';
+      const k = seg(t, a, b + .25);
+      const z = [1.08 + k * .12, 1.2 - k * .12, 1.15 + k * .15][i];
+      const pan = [[.5, .55], [.45 + k * .1, .5], [.5, .45 + k * .08]][i];
+      sh.i.style.transformOrigin = `${pan[0] * 100}% ${pan[1] * 100}%`;
+      sh.i.style.transform = `scale(${z})` + (i === 2 ? ` rotate(${k * 4}deg)` : '');
+      const fadeIn = i === 0 ? seg(t, 0, .8) : seg(t, a, a + .25);
+      sh.f.style.opacity = fadeIn;
+      sh.f.style.filter = `blur(${(1 - seg(t, a, a + .3)) * (i ? 14 : 0)}px) brightness(${.82 + .18 * fadeIn})`;
+    });
+    const line = (el, a, b) => el.querySelectorAll('.line > span').forEach((p, i) => {
+      const k = eExpo(seg(t, a + i * .12, a + .8 + i * .12)), o = seg(t, b - .3, b);
+      p.style.transform = `translateY(${(1 - k) * 105 - o * 40}%)`; p.style.opacity = k * (1 - o); p.style.filter = `blur(${(1 - k) * 10 + o * 10}px)`;
+    });
+    line(s.k1, .55, 3.2); line(s.k2, 3.25, 6.3);
+  },
+  async logo(s, t) {
+    const k = eExpo(seg(t, 0, .9));
+    s.logo.style.transform = `scale(${lerp(1.25, 1, k)})`; s.logo.style.opacity = k; s.logo.style.filter = `blur(${(1 - k) * 18}px)`;
+    s.logo.querySelector('svg').style.transform = `translateY(.04em) rotate(${(1 - k) * -90}deg)`;
+  },
+  async dashboard(s, t, d) {
+    windowMotion(s, t, d);
+    camera(s.w.i, keyframes(t, [[0, { s: 1, x: .5, y: .5 }], [2.2, { s: 1, x: .5, y: .5 }], [4.0, { s: 2.3, x: .2, y: .24 }], [6.2, { s: 2.3, x: .21, y: .27 }], [7.4, { s: 1.9, x: .24, y: .32 }]]));
+  },
+  async drone(s, t, d) {
+    windowMotion(s, t, d, { from: 14, to: 5 });
+    const imgs = [s.w.i, s.w2, s.w3, s.w4], at = [0, 2.0, 3.6, 5.4];
+    imgs.forEach((im, i) => { im.style.opacity = i === 0 ? 1 : eOut(seg(t, at[i], at[i] + .35)); });
+    const k = keyframes(t, [[0, { s: 1.0, x: .5, y: .5 }], [1.9, { s: 1.35, x: .55, y: .45 }], [2.0, { s: 1.25, x: .3, y: .35 }], [3.5, { s: 1.4, x: .28, y: .32 }], [3.6, { s: 1, x: .5, y: .5 }], [5.3, { s: 1.12, x: .5, y: .45 }], [5.4, { s: 1, x: .5, y: .5 }], [7.5, { s: 1.08, x: .5, y: .5 }]]);
+    imgs.forEach((im) => camera(im, k));
+  },
+  async photos(s, t, d) {
+    windowMotion(s, t, d);
+    camera(s.w.i, keyframes(t, [[0, { s: 1, x: .5, y: .5 }], [1.0, { s: 1, x: .5, y: .5 }], [3.2, { s: 1.9, x: .74, y: .66 }], [4.5, { s: 2.0, x: .75, y: .64 }]]));
+  },
+  async pano(s, t, d) {
+    windowMotion(s, t, d, { from: 14, to: 4 });
+    await setSrc(s.w.i, seqSrc('seq-pano', t, .2));
+    camera(s.w.i, keyframes(t, [[0, { s: 1.0, x: .5, y: .5 }], [5, { s: 1.12, x: .55, y: .5 }]]));
+  },
+  async drawings(s, t, d) {
+    windowMotion(s, t, d);
+    const start = 1.6;
+    s.seq.style.opacity = t >= start ? 1 : 0;
+    if (t >= start) await setSrc(s.seq, seqSrc('seq-plan-zoom', t, start));
+    camera(s.w.i, { s: 1, x: .5, y: .5 }); camera(s.seq, { s: 1, x: .5, y: .5 });
+  },
+  async model(s, t, d) {
+    windowMotion(s, t, d, { from: 14, to: 4 });
+    await setSrc(s.w.i, seqSrc('seq-model', t, .3));
+    camera(s.w.i, keyframes(t, [[0, { s: 1.15, x: .55, y: .55 }], [6, { s: 1.3, x: .55, y: .52 }]]));
+  },
+  async scan(s, t, d) {
+    windowMotion(s, t, d);
+    await setSrc(s.w.i, seqSrc('seq-scan', t, .3));
+    camera(s.w.i, keyframes(t, [[0, { s: 1.05, x: .5, y: .55 }], [6.5, { s: 1.22, x: .52, y: .55 }]]));
+  },
+  async video(s, t, d) {
+    windowMotion(s, t, d, { from: 14, to: 4 });
+    const start = 1.4;
+    s.seq.style.opacity = eOut(seg(t, start, start + .3));
+    if (t >= start) await setSrc(s.seq, seqSrc('seq-media', t, start));
+    const k = keyframes(t, [[0, { s: 1, x: .5, y: .5 }], [1.4, { s: 1.15, x: .45, y: .5 }], [2.4, { s: 2.1, x: .3, y: .6 }], [4.5, { s: 2.2, x: .3, y: .6 }]]);
+    camera(s.w.i, k); camera(s.seq, k);
+  },
+  async client(s, t, d) {
+    windowMotion(s, t, d);
+    s.w2.style.opacity = eOut(seg(t, 2.4, 2.8)); s.w3.style.opacity = eOut(seg(t, 5.0, 5.4));
+    const k = keyframes(t, [[0, { s: 1.6, x: .5, y: .5 }], [2.3, { s: 1.75, x: .5, y: .5 }], [2.4, { s: 1, x: .5, y: .5 }], [4.9, { s: 1.08, x: .5, y: .5 }], [5.0, { s: 1.0, x: .5, y: .5 }], [8, { s: 1.12, x: .55, y: .45 }]]);
+    camera(s.w.i, k); camera(s.w2, k); camera(s.w3, k);
+  },
+  async outro(s, t) {
+    const k = eExpo(seg(t, 0, 1.1));
+    s.logo.style.opacity = k; s.logo.style.transform = `scale(${lerp(1.18, 1, k)})`; s.logo.style.filter = `blur(${(1 - k) * 20}px)`;
+    s.logo.querySelector('svg').style.transform = `translateY(.04em) rotate(${(1 - k) * -90}deg)`;
+    const rev = (el, a) => el.querySelectorAll('.line > span').forEach((p) => { const q = eExpo(seg(t, a, a + .9)); p.style.transform = `translateY(${(1 - q) * 105}%)`; p.style.opacity = q; p.style.filter = `blur(${(1 - q) * 8}px)`; });
+    rev(s.t1, 1.2); rev(s.t2, 3.4);
+    s.rule.style.transform = `scaleX(${eExpo(seg(t, 2.2, 3.2))})`; s.rule.style.opacity = seg(t, 2.2, 2.6);
+    const fade = seg(t, T.end - T.outro - 1.2, T.end - T.outro);
+    s.el.style.opacity = 1 - fade;
+  },
+};
+
+window.renderAt = async (t) => {
+  const jobs = [];
+  for (let i = 0; i < ORDER.length; i++) {
+    const name = ORDER[i], s = scenes[name], a = T[name], b = T[ORDER[i + 1]] ?? T.end;
+    const dur = b - a, local = t - a;
+    const live = t >= a && t < b + (i < ORDER.length - 1 ? OUT : 0);
+    s.el.style.visibility = live ? 'visible' : 'hidden'; s.el.style.display = live ? '' : 'none';
+    if (!live) continue;
+    // incoming: quick zoom-through; outgoing: push past camera + blur
+    const out = seg(t, b, b + OUT);
+    const inn = name === 'intro' || name === 'outro' ? 1 : eExpo(seg(local, 0, .45));
+    s.el.style.opacity = name === 'outro' ? '' : String(clamp(inn * (1 - out)));
+    s.el.style.transform = `scale(${lerp(.94, 1, inn) + out * .12})`;
+    s.el.style.filter = (out > 0 || inn < 1) ? `blur(${(out * 16 + (1 - inn) * 10).toFixed(2)}px)` : '';
+    jobs.push(anim[name](s, local, dur));
+    if (s.copy) animateCopy(s.copy, local, dur);
+  }
+  await Promise.all(jobs);
+  // background motion
+  $('#g1').style.transform = `translate(${1100 + Math.sin(t / 5) * 200}px, ${-200 + Math.cos(t / 7) * 120}px)`;
+  $('#g2').style.transform = `translate(${-200 + Math.cos(t / 6) * 180}px, ${500 + Math.sin(t / 4) * 120}px)`;
+  $('#grid').style.backgroundPosition = `0 ${t * 22}px`;
+  // light sweep + flash on every cut after the intro
+  const cuts = ORDER.slice(1).map((n) => T[n]);
+  const c = cuts.filter((x) => x <= t + .2).pop();
+  const ks = c == null ? 1 : seg(t, c - .2, c + .35);
+  $('#sweep').style.left = `${lerp(-700, 2200, eIO(ks))}px`; $('#sweep').style.opacity = c == null || ks >= 1 ? 0 : 1;
+  const big = [T.logo, T.outro].find((x) => t >= x && t < x + .5);
+  $('#flash').style.opacity = big != null ? (1 - seg(t, big, big + .5)) * .55 : 0;
+  // HUD: feature counter
+  const fi = FEATURES.findIndex((n) => t >= T[n] && t < (T[ORDER[ORDER.indexOf(n) + 1]]));
+  const hud = $('#hud');
+  if (fi < 0) hud.style.opacity = 0; else {
+    const n = FEATURES[fi], a = T[n], b = T[ORDER[ORDER.indexOf(n) + 1]];
+    hud.style.opacity = clamp(seg(t, a + .2, a + .6) - seg(t, b - .3, b)) * 1;
+    $('#hud-n').innerHTML = `<b>${String(fi + 1).padStart(2, '0')}</b> / 09`;
+    $('#hud-bar').style.width = `${((fi + seg(t, a, b)) / 9) * 100}%`;
+    $('#hud-label').textContent = '';
+  }
+};
+window.ready = Promise.all(pending);
+window.DURATION = T.end;
+</script></body></html>
