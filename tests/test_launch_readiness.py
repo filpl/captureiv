@@ -58,10 +58,21 @@ class LaunchReadinessTests(unittest.TestCase):
             self.assertTrue(portal.stripe_api_key_is_valid(prefix + 'fixture', 'testing'))
             self.assertFalse(portal.stripe_api_key_is_valid(prefix + 'fixture', 'production'))
 
-    def test_billing_bootstrap_validates_prices_before_saving_and_is_idempotent(self):
-        plan = portal.SubscriptionPlan(name='Basic', custom_pricing=False)
-        portal.db.session.add(plan)
+    def _fresh_basic_plan(self):
+        """An unconfigured Basic plan. Other test modules share this database and may already have
+        created one (plan names are unique), so reuse it and reset its price fields."""
+        plan = portal.SubscriptionPlan.query.filter_by(name='Basic').first()
+        if not plan:
+            plan = portal.SubscriptionPlan(name='Basic')
+            portal.db.session.add(plan)
+        plan.custom_pricing = False
+        plan.stripe_monthly_price_id = plan.stripe_annual_price_id = ''
+        plan.monthly_amount_cents = plan.annual_amount_cents = None
         portal.db.session.commit()
+        return plan
+
+    def test_billing_bootstrap_validates_prices_before_saving_and_is_idempotent(self):
+        plan = self._fresh_basic_plan()
         def approved_price(method, path):
             monthly = path == 'prices/price_monthly'
             return {'id': path.split('/')[-1], 'active': True, 'livemode': False,
@@ -78,9 +89,7 @@ class LaunchReadinessTests(unittest.TestCase):
         self.assertEqual(plan.stripe_annual_price_id, 'price_annual')
 
     def test_billing_bootstrap_rejects_a_price_mismatch_without_partial_changes(self):
-        plan = portal.SubscriptionPlan(name='Basic', custom_pricing=False)
-        portal.db.session.add(plan)
-        portal.db.session.commit()
+        plan = self._fresh_basic_plan()
         def wrong_annual_price(method, path):
             monthly = path == 'prices/price_monthly'
             return {'id': path.split('/')[-1], 'active': True, 'livemode': False,
