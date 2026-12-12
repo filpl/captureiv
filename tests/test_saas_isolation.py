@@ -83,6 +83,11 @@ class TenantIsolationTests(unittest.TestCase):
             ])
             portal.db.session.commit()
             cls.user_a_id, cls.user_b_id, cls.employee_id = user_a.id, user_b.id, employee.id
+            cls.company_a_id, cls.company_b_id = company_a.id, company_b.id
+            # Flight row ids depend on what earlier test modules created, so look them up.
+            cls.flight_ids = {row.flight_id: row.id for row in portal.Flight.query.filter(
+                portal.Flight.company_id.in_([company_a.id, company_b.id])).all()}
+            portal.db.session.commit()
 
     def test_api_and_direct_object_reads_are_company_scoped(self):
         client = portal.app.test_client()
@@ -91,7 +96,7 @@ class TenantIsolationTests(unittest.TestCase):
         response = client.get("/api/flights")
         self.assertEqual(response.status_code, 200)
         self.assertEqual({row["title"] for row in response.get_json()["flights"]}, {"Tenant A flight", "Unassigned A project"})
-        self.assertEqual(client.get("/flight/2").status_code, 404)
+        self.assertEqual(client.get(f"/flight/{self.flight_ids['B-FLIGHT']}").status_code, 404)
 
     def test_uploaded_files_are_not_exposed_by_the_public_static_route(self):
         path = portal.UPLOAD_DIR / "private-static-route-regression.txt"
@@ -151,7 +156,7 @@ class TenantIsolationTests(unittest.TestCase):
         access_id = None
         with portal.app.app_context():
             access = portal.ProjectAccess(
-                company_id=1, project="Weekly code regression", code="WEEK",
+                company_id=self.company_a_id, project="Weekly code regression", code="WEEK",
                 share_token="weekly-code-regression-token", allow_media=True,
                 client_emails="client@example.test", code_email_message_id="<prior@example.test>",
                 last_code_email_at=portal.now_utc() - timedelta(days=8),
@@ -491,13 +496,13 @@ class TenantIsolationTests(unittest.TestCase):
         admin.post("/admin/projects/access", data={**base, "allow_flight_scans": "on", "allow_media": "on",
                                                    "allow_walkthrough": "on"})
         with portal.app.app_context():
-            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=1).one()
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
             token = access.share_token
         # Only the tabs change: same link, Media hidden from the client.
         resp = admin.post("/admin/projects/access", data={**base, "allow_flight_scans": "on"})
         self.assertEqual(resp.status_code, 302)
         with portal.app.app_context():
-            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=1).one()
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
             self.assertEqual(access.share_token, token)
             self.assertEqual((access.allow_flight_scans, access.allow_media, access.allow_walkthrough), (True, False, False))
         viewer = portal.app.test_client()
@@ -512,7 +517,7 @@ class TenantIsolationTests(unittest.TestCase):
         # No tabs ticked is refused.
         admin.post("/admin/projects/access", data=base)
         with portal.app.app_context():
-            self.assertTrue(portal.ProjectAccess.query.filter_by(project="A project", company_id=1).one().allow_flight_scans)
+            self.assertTrue(portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one().allow_flight_scans)
 
     def test_viewer_tabs_default_to_flight_scans(self):
         client = portal.app.test_client()
@@ -540,7 +545,7 @@ class TenantIsolationTests(unittest.TestCase):
 
     def test_viewer_links_expire_and_can_be_revoked(self):
         with portal.app.app_context():
-            expired = portal.ProjectAccess(project="Expired project", code="OLD1", company_id=1,
+            expired = portal.ProjectAccess(project="Expired project", code="OLD1", company_id=self.company_a_id,
                 expires_at=portal.now_utc() - portal.timedelta(seconds=1))
             portal.db.session.add(expired); portal.db.session.commit()
         client = portal.app.test_client()
@@ -555,7 +560,7 @@ class TenantIsolationTests(unittest.TestCase):
         })
         self.assertEqual(response.status_code, 302)
         with portal.app.app_context():
-            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=1).one()
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
             access_id, access_code = access.id, access.code
             self.assertEqual(access.expires_at.date().isoformat(), expiration)
             self.assertTrue(access.allow_media)
@@ -585,9 +590,9 @@ class TenantIsolationTests(unittest.TestCase):
         # Every share gate shows the two ways in the admin kept: an access-code
         # box (link + code) and "Continue with Google" for an allow-listed email.
         with portal.app.app_context():
-            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=1).first()
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).first()
             if not access:
-                access = portal.ProjectAccess(project="A project", code="EML1", company_id=1)
+                access = portal.ProjectAccess(project="A project", code="EML1", company_id=self.company_a_id)
                 portal.db.session.add(access)
             access.allow_media = True
             access.access_keyword = "HarborPass"
@@ -618,7 +623,7 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(client.get(ok.headers["Location"]).status_code, 200)
         # No allow-list => the Google button is hidden even when Google is configured.
         with portal.app.app_context():
-            solo = portal.ProjectAccess.query.filter_by(project="A project", company_id=1).one()
+            solo = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
             solo.client_emails = ""
             portal.db.session.commit()
             token2 = solo.share_token
@@ -632,9 +637,9 @@ class TenantIsolationTests(unittest.TestCase):
 
     def test_team_email_at_the_share_gate_redirects_to_sign_in(self):
         with portal.app.app_context():
-            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=1).first()
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).first()
             if not access:
-                access = portal.ProjectAccess(project="A project", code="EML1", company_id=1)
+                access = portal.ProjectAccess(project="A project", code="EML1", company_id=self.company_a_id)
                 portal.db.session.add(access)
             access.allow_media = True
             access.access_keyword = "HarborPass"
@@ -678,9 +683,9 @@ class TenantIsolationTests(unittest.TestCase):
         with portal.app.app_context():
             # Reuse the shared "A project" access row (unique per company) so the
             # test is independent of which other test created it first.
-            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=1).first()
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).first()
             if not access:
-                access = portal.ProjectAccess(project="A project", code="GGL1", company_id=1)
+                access = portal.ProjectAccess(project="A project", code="GGL1", company_id=self.company_a_id)
                 portal.db.session.add(access)
             access.allow_media = True
             access.access_keyword = "HarborPass"
@@ -803,7 +808,7 @@ class TenantIsolationTests(unittest.TestCase):
             "access_mode": "code", "access_keyword": "OpenSesame", "allow_media": "on"})
         self.assertEqual(resp.status_code, 302)
         with portal.app.app_context():
-            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=1).one()
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
             token = access.share_token
             self.assertEqual(access.access_mode, "code")
             self.assertIsNotNone(access.expires_at)  # link+code shares default to an expiry
@@ -827,7 +832,7 @@ class TenantIsolationTests(unittest.TestCase):
         admin.post("/admin/projects/access", data={"_csrf": "t", "project": "A project",
             "access_mode": "code", "access_keyword": "OpenSesame", "allow_media": "on"})
         with portal.app.app_context():
-            fresh = portal.ProjectAccess.query.filter_by(project="A project", company_id=1).one()
+            fresh = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
             token2 = fresh.share_token
             self.assertEqual(fresh.code_attempts, 0)
         v2 = portal.app.test_client()
@@ -846,7 +851,7 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(granted.status_code, 302)
         with portal.app.app_context():
             self.assertEqual(portal.ProjectAccess.query.filter_by(
-                project="A project", company_id=1).one().access_keyword, "TeamKey1")
+                project="A project", company_id=self.company_a_id).one().access_keyword, "TeamKey1")
         # The employee is not assigned to "Unassigned project", so it is refused.
         denied = client.post("/admin/projects/access", data={
             "_csrf": "t", "project": "Unassigned project", "access_keyword": "NopeKey1", "allow_media": "on"})
@@ -858,7 +863,7 @@ class TenantIsolationTests(unittest.TestCase):
             state["_user_id"] = str(self.employee_id); state["_fresh"] = True
         response = client.get("/api/flights")
         self.assertEqual([row["title"] for row in response.get_json()["flights"]], ["Tenant A flight"])
-        self.assertEqual(client.get("/flight/3").status_code, 404)
+        self.assertEqual(client.get(f"/flight/{self.flight_ids['A-SECRET']}").status_code, 404)
         dashboard = client.get("/dashboard")
         self.assertIn(b"Upload media", dashboard.data)
         upload_page = client.get("/admin/upload")
@@ -911,9 +916,9 @@ class TenantIsolationTests(unittest.TestCase):
 
     def test_public_authorized_r2_flight_gets_only_short_lived_signed_url(self):
         with portal.app.app_context():
-            flight = portal.Flight(company_id=2, flight_id="B-R2-FLIGHT", date=date(2026, 10, 19),
+            flight = portal.Flight(company_id=self.company_b_id, flight_id="B-R2-FLIGHT", date=date(2026, 10, 19),
                                    direction="W-E", title="Private cloud flight",
-                                   filename="r2__companies/2/cloud.mp4", original_filename="cloud.mp4",
+                                   filename=f"r2__companies/{self.company_b_id}/cloud.mp4", original_filename="cloud.mp4",
                                    uploaded_by=self.user_b_id, project="B project")
             portal.db.session.add(flight); portal.db.session.commit()
         client = portal.app.test_client()
@@ -925,10 +930,10 @@ class TenantIsolationTests(unittest.TestCase):
                 return "https://private.example/signed-object"
         fake = FakeStorage()
         with patch.object(portal, "R2Storage", return_value=fake):
-            response = client.get("/files/r2__companies/2/cloud.mp4")
+            response = client.get(f"/files/r2__companies/{self.company_b_id}/cloud.mp4")
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "https://private.example/signed-object")
-        self.assertEqual(fake.args[0], "companies/2/cloud.mp4")
+        self.assertEqual(fake.args[0], f"companies/{self.company_b_id}/cloud.mp4")
         self.assertEqual(fake.args[1], "cloud.mp4")
         self.assertEqual(fake.args[4], 300)
 
@@ -937,27 +942,27 @@ class TenantIsolationTests(unittest.TestCase):
         with client.session_transaction() as state:
             state["viewer_code"] = "BBBB"
         with patch.object(portal, "R2Storage") as storage:
-            response = client.get("/files/r2__companies/1/not-shared.mp4")
+            response = client.get(f"/files/r2__companies/{self.company_a_id}/not-shared.mp4")
         self.assertEqual(response.status_code, 403)
         storage.assert_not_called()
 
     def test_workspace_storage_usage_includes_site_and_photo_references(self):
         with portal.app.app_context():
-            before, projects_before = portal.aggregate_company_storage([1, 2])
+            before, projects_before = portal.aggregate_company_storage([self.company_a_id, self.company_b_id])
             portal.db.session.add_all([
-                portal.ProjectSiteMap(company_id=1, project="A project", filename="site-map.png",
+                portal.ProjectSiteMap(company_id=self.company_a_id, project="A project", filename="site-map.png",
                                       original_filename="site-map.png", file_size=75),
-                portal.ProjectPhotoReference(company_id=1, project="A project", filename="photo-ref.png",
+                portal.ProjectPhotoReference(company_id=self.company_a_id, project="A project", filename="photo-ref.png",
                                              original_filename="photo-ref.png", file_size=25),
             ])
             portal.db.session.commit()
-            self.assertEqual(portal.company_storage_bytes(1), before[1] + 100)
-            totals, by_project = portal.aggregate_company_storage([1, 2])
-            self.assertEqual(totals[1], before[1] + 100)
-            self.assertEqual(by_project[1]["A project"], projects_before[1].get("A project", 0) + 100)
-            self.assertEqual(totals[2], before[2])
-            portal.ProjectSiteMap.query.filter_by(company_id=1, project="A project", filename="site-map.png").delete()
-            portal.ProjectPhotoReference.query.filter_by(company_id=1, project="A project", filename="photo-ref.png").delete()
+            self.assertEqual(portal.company_storage_bytes(self.company_a_id), before[self.company_a_id] + 100)
+            totals, by_project = portal.aggregate_company_storage([self.company_a_id, self.company_b_id])
+            self.assertEqual(totals[self.company_a_id], before[self.company_a_id] + 100)
+            self.assertEqual(by_project[self.company_a_id]["A project"], projects_before[self.company_a_id].get("A project", 0) + 100)
+            self.assertEqual(totals[self.company_b_id], before[self.company_b_id])
+            portal.ProjectSiteMap.query.filter_by(company_id=self.company_a_id, project="A project", filename="site-map.png").delete()
+            portal.ProjectPhotoReference.query.filter_by(company_id=self.company_a_id, project="A project", filename="photo-ref.png").delete()
             portal.db.session.commit()
 
     def test_clients_can_view_site_map_pinned_photos_and_download_project_media(self):
@@ -965,17 +970,17 @@ class TenantIsolationTests(unittest.TestCase):
         code = "PHTX"
         with portal.app.app_context():
             portal.db.session.add_all([
-                portal.ProjectPhotoAnnotation(company_id=1, project=project,
+                portal.ProjectPhotoAnnotation(company_id=self.company_a_id, project=project,
                     data=json.dumps({"areas": [], "pins": [{"id": pin_id, "x": 315, "y": 220,
                         "label": "North facade", "area": "Building A"}]})),
-                portal.ProjectSiteMap(company_id=1, project=project, filename="pinned-site-reference.png",
+                portal.ProjectSiteMap(company_id=self.company_a_id, project=project, filename="pinned-site-reference.png",
                     original_filename="site-reference.png", file_size=0),
-                portal.ProjectSiteSetup(company_id=1, project=project, module="image",
+                portal.ProjectSiteSetup(company_id=self.company_a_id, project=project, module="image",
                     center_lat=40.2744, center_lng=-76.8871, zoom=16),
-                portal.ProjectAccess(company_id=1, project=project, code=code, allow_media=True),
+                portal.ProjectAccess(company_id=self.company_a_id, project=project, code=code, allow_media=True),
             ])
             portal.db.session.commit()
-            token = portal.ProjectAccess.query.filter_by(company_id=1, project=project).one().share_token
+            token = portal.ProjectAccess.query.filter_by(company_id=self.company_a_id, project=project).one().share_token
 
         client = portal.app.test_client()
         with client.session_transaction() as state:
@@ -1002,9 +1007,9 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(uploaded.status_code, 200, uploaded.get_data(as_text=True))
         self.assertEqual(len(uploaded.get_json()["photos"]), 2)
         with portal.app.app_context():
-            photos = portal.ProjectPinnedPhoto.query.filter_by(company_id=1, project=project).all()
+            photos = portal.ProjectPinnedPhoto.query.filter_by(company_id=self.company_a_id, project=project).all()
             self.assertEqual({photo.pin_id for photo in photos}, {pin_id})
-            self.assertEqual(portal.company_storage_bytes(1), 18)
+            self.assertEqual(portal.company_storage_bytes(self.company_a_id), 18)
 
         viewer = portal.app.test_client()
         challenge = viewer.get(f"/share/{token}?tab=map")
@@ -1034,7 +1039,7 @@ class TenantIsolationTests(unittest.TestCase):
         with portal.app.app_context():
             for model in (portal.ProjectPinnedPhoto, portal.ProjectPhotoAnnotation,
                           portal.ProjectSiteMap, portal.ProjectSiteSetup, portal.ProjectAccess):
-                model.query.filter_by(project=project, company_id=1).delete(synchronize_session=False)
+                model.query.filter_by(project=project, company_id=self.company_a_id).delete(synchronize_session=False)
             portal.db.session.commit()
         for path in photo_paths:
             path.unlink(missing_ok=True)
@@ -1119,7 +1124,7 @@ class TenantIsolationTests(unittest.TestCase):
             user = portal.db.session.get(portal.User, self.user_a_id)
             user.platform_owner = True
             portal.db.session.add(portal.ProjectFile(
-                company_id=1, date=date(2026, 10, 19), name="Near quota plan", filename="quota-plan.pdf",
+                company_id=self.company_a_id, date=date(2026, 10, 19), name="Near quota plan", filename="quota-plan.pdf",
                 original_filename="quota-plan.pdf", uploaded_by=self.user_a_id, project="A project", file_size=900))
             portal.db.session.commit()
         client = portal.app.test_client()
@@ -1728,15 +1733,15 @@ class TenantIsolationTests(unittest.TestCase):
                          "id": line["id"], "utility_type": "gas", "points": "[[1,1],[2,2]]"}).status_code, 400)
         # Clients of the project see it in the viewer, with the Utilities toggle.
         with portal.app.app_context():
-            access = portal.ProjectAccess.query.filter_by(company_id=1, project="A project").first()
+            access = portal.ProjectAccess.query.filter_by(company_id=self.company_a_id, project="A project").first()
             created = access is None
             if created:
-                access = portal.ProjectAccess(company_id=1, project="A project", code="UTIL",
+                access = portal.ProjectAccess(company_id=self.company_a_id, project="A project", code="UTIL",
                                               share_token="utility-share-token", access_keyword="utilkey")
                 portal.db.session.add(access)
             access.allow_media = access.allow_flight_scans = True
             access.revoked_at, access.expires_at = None, None
-            b_line = portal.ProjectUtilityLine(company_id=2, project="A project", utility_type="electric",
+            b_line = portal.ProjectUtilityLine(company_id=self.company_b_id, project="A project", utility_type="electric",
                                                label="Tenant B secret", points="[[1,1],[2,2]]")
             portal.db.session.add(b_line); portal.db.session.commit()
             code, token = access.code, access.share_token
