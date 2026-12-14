@@ -158,3 +158,11 @@ nav.addEventListener('focusin',()=>nav.classList.remove('nav-hidden'))})();
 (()=>{const hero=document.querySelector('.home-hero'),rest=document.querySelector('.home-rest');if(!hero||!rest)return;
 const size=()=>{const start=document.querySelector('.nav')?.offsetHeight||0;hero.style.setProperty('--hero-stick',Math.min(start,innerHeight-hero.offsetHeight)+'px')};
 size();addEventListener('resize',size);if(window.ResizeObserver)new ResizeObserver(size).observe(hero)})();
+
+// Field-service animations: pause off-screen; show a finished still frame for reduced motion.
+(()=>{const svgs=[...document.querySelectorAll('svg.bp-anim')];if(!svgs.length)return;
+const still=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+svgs.forEach(s=>{if(still&&s.setCurrentTime){s.setCurrentTime(Number(s.dataset.still)||0);s.pauseAnimations()}});
+if(still||!('IntersectionObserver'in window))return;
+const io=new IntersectionObserver(es=>es.forEach(e=>{e.isIntersecting?e.target.unpauseAnimations():e.target.pauseAnimations()}),{rootMargin:'80px'});
+svgs.forEach(s=>io.observe(s));})();
