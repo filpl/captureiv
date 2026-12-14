@@ -157,7 +157,10 @@ nav.addEventListener('focusin',()=>nav.classList.remove('nav-hidden'))})();
 // Home: pin the top section (once its bottom reaches the screen bottom) and let the page slide over it.
 (()=>{const hero=document.querySelector('.home-hero'),rest=document.querySelector('.home-rest');if(!hero||!rest)return;
 const size=()=>{const start=document.querySelector('.nav')?.offsetHeight||0;hero.style.setProperty('--hero-stick',Math.min(start,innerHeight-hero.offsetHeight)+'px')};
-size();addEventListener('resize',size);if(window.ResizeObserver)new ResizeObserver(size).observe(hero)})();
+size();addEventListener('resize',size);if(window.ResizeObserver)new ResizeObserver(size).observe(hero);
+// Once the page has slid fully over the pinned hero, hide it, so a slow repaint can never let it show through.
+let pending=false;const cover=()=>{pending=false;hero.classList.toggle('is-covered',rest.getBoundingClientRect().top<=0)};
+addEventListener('scroll',()=>{if(!pending){pending=true;requestAnimationFrame(cover)}},{passive:true});addEventListener('resize',cover);cover()})();
 
 // Field-service animations: pause off-screen; show a finished still frame for reduced motion.
 (()=>{const svgs=[...document.querySelectorAll('svg.bp-anim')];if(!svgs.length)return;

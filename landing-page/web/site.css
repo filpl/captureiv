@@ -737,3 +737,4 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
    (on Home that layer covers the pinned hero; repainting it while scrolling let the hero show through). */
 .bp-anim{will-change:transform;transform:translateZ(0)}
 .home-rest{isolation:isolate}
+.home-hero.is-covered{visibility:hidden}
