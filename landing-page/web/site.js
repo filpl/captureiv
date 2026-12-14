@@ -164,8 +164,11 @@ size();addEventListener('resize',size);if(window.ResizeObserver)new ResizeObserv
 const still=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 svgs.forEach(s=>{if(still&&s.setCurrentTime){s.setCurrentTime(Number(s.dataset.still)||0);s.pauseAnimations()}});
 if(still||!('IntersectionObserver'in window))return;
-const io=new IntersectionObserver(es=>es.forEach(e=>{e.isIntersecting?e.target.unpauseAnimations():e.target.pauseAnimations()}),{rootMargin:'80px'});
-svgs.forEach(s=>io.observe(s));})();
+// Run only while on screen, and hold still while the page is scrolling so scrolling stays smooth.
+const visible=new Set();let scrolling=false,idle;
+const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){visible.add(e.target);if(!scrolling)e.target.unpauseAnimations()}else{visible.delete(e.target);e.target.pauseAnimations()}}),{rootMargin:'80px'});
+svgs.forEach(s=>{s.pauseAnimations();io.observe(s)});
+addEventListener('scroll',()=>{if(!scrolling){scrolling=true;visible.forEach(s=>s.pauseAnimations())}clearTimeout(idle);idle=setTimeout(()=>{scrolling=false;visible.forEach(s=>s.unpauseAnimations())},180)},{passive:true});})();
 
 // Home: field services carousel (swipe, arrows, dots). Controls show only when cards overflow.
 document.querySelectorAll('[data-carousel]').forEach(root=>{const track=root.querySelector('[data-carousel-track]'),controls=root.querySelector('[data-carousel-controls]');if(!track||!controls)return;
