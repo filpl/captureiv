@@ -705,3 +705,29 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 .svc-card p{margin:0;color:#5c6c76;font-size:15px;line-height:1.6}
 .svc-more{margin-top:auto;padding-top:10px;color:#1769d2;font-weight:600;font-size:14px}
 @media(max-width:900px){.svc-cards{grid-template-columns:1fr;max-width:560px}}
+/* Home: field services carousel */
+.svc-carousel{margin-top:clamp(26px,4vw,40px)}
+.svc-controls{display:flex;align-items:center;justify-content:space-between;gap:16px;margin-bottom:16px}
+.svc-controls[hidden]{display:none}
+.svc-dots{display:flex;gap:8px}
+.svc-dot{width:9px;height:9px;padding:0;border-radius:9px;border:0;background:#c7d6de;cursor:pointer;transition:width .25s ease,background .25s ease}
+.svc-dot[aria-current="true"]{width:26px;background:#1769d2}
+.svc-arrows{display:flex;gap:10px}
+.svc-arrow{width:44px;height:44px;border-radius:50%;border:1px solid #cfdde4;background:#fff;color:#142733;font-size:18px;cursor:pointer;box-shadow:0 6px 16px #17303b14;transition:background .2s,color .2s,opacity .2s}
+.svc-arrow:hover:not(:disabled){background:#1769d2;color:#fff;border-color:#1769d2}
+.svc-arrow:disabled{opacity:.35;cursor:default}
+.svc-track{display:grid;grid-auto-flow:column;grid-auto-columns:calc((100% - 44px)/3);gap:22px;overflow-x:auto;scroll-snap-type:x mandatory;scroll-behavior:smooth;overscroll-behavior-x:contain;scrollbar-width:none;padding:4px 2px 26px;margin:-4px -2px 0}
+.svc-track::-webkit-scrollbar{display:none}
+.svc-track:focus-visible{outline:2px solid #1769d2;outline-offset:4px;border-radius:18px}
+.svc-slide{scroll-snap-align:start}
+.svc-slide:hover{transform:none}
+.svc-slide .field-capture-points{margin:6px 0 0;gap:9px}
+.svc-slide .field-capture-points li{font-size:14px}
+.svc-actions{display:flex;align-items:center;flex-wrap:wrap;gap:14px 18px;margin-top:auto;padding-top:18px}
+.svc-actions .svc-more{margin:0;padding:0;text-decoration:none}
+@media(max-width:1100px){.svc-track{grid-auto-columns:calc((100% - 22px)/2)}}
+@media(max-width:700px){.svc-track{grid-auto-columns:86%;gap:14px}}
+@media(prefers-reduced-motion:reduce){.svc-track{scroll-behavior:auto}}
+.svc-track{padding:10px 14px 34px;margin:-10px -14px -12px;scroll-padding-inline:14px}
+.svc-slide{box-shadow:0 10px 24px #17303b12}
+@media(max-width:700px){.svc-track{padding:8px 10px 26px;margin:-8px -10px -8px;scroll-padding-inline:10px}}
