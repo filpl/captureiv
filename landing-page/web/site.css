@@ -733,3 +733,7 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 @media(max-width:700px){.svc-track{padding:8px 10px 26px;margin:-8px -10px -8px;scroll-padding-inline:10px}}
 /* Home: real client-view screenshot in the software section */
 .software-shot{border-color:#1d242c;box-shadow:0 30px 70px #17303b33}
+/* Keep each service animation on its own compositor layer so its frames don't repaint the page
+   (on Home that layer covers the pinned hero; repainting it while scrolling let the hero show through). */
+.bp-anim{will-change:transform;transform:translateZ(0)}
+.home-rest{isolation:isolate}
