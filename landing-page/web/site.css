@@ -731,3 +731,5 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 .svc-track{padding:10px 14px 34px;margin:-10px -14px -12px;scroll-padding-inline:14px}
 .svc-slide{box-shadow:0 10px 24px #17303b12}
 @media(max-width:700px){.svc-track{padding:8px 10px 26px;margin:-8px -10px -8px;scroll-padding-inline:10px}}
+/* Home: real client-view screenshot in the software section */
+.software-shot{border-color:#1d242c;box-shadow:0 30px 70px #17303b33}
