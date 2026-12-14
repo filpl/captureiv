@@ -166,3 +166,14 @@ svgs.forEach(s=>{if(still&&s.setCurrentTime){s.setCurrentTime(Number(s.dataset.s
 if(still||!('IntersectionObserver'in window))return;
 const io=new IntersectionObserver(es=>es.forEach(e=>{e.isIntersecting?e.target.unpauseAnimations():e.target.pauseAnimations()}),{rootMargin:'80px'});
 svgs.forEach(s=>io.observe(s));})();
+
+// Home: field services carousel (swipe, arrows, dots). Controls show only when cards overflow.
+document.querySelectorAll('[data-carousel]').forEach(root=>{const track=root.querySelector('[data-carousel-track]'),controls=root.querySelector('[data-carousel-controls]');if(!track||!controls)return;
+const slides=[...track.children],dots=[...root.querySelectorAll('[data-carousel-dot]')],prev=root.querySelector('[data-carousel-prev]'),next=root.querySelector('[data-carousel-next]');
+const step=()=>slides.length>1?slides[1].offsetLeft-slides[0].offsetLeft:track.clientWidth;
+const update=()=>{const over=track.scrollWidth-track.clientWidth>4;controls.hidden=!over;if(!over)return;
+const max=track.scrollWidth-track.clientWidth,i=track.scrollLeft>=max-4?slides.length-1:Math.round(track.scrollLeft/step());
+dots.forEach((d,k)=>d.setAttribute('aria-current',String(k===i)));prev.disabled=track.scrollLeft<=4;next.disabled=track.scrollLeft>=max-4;};
+prev.addEventListener('click',()=>track.scrollBy({left:-step()}));next.addEventListener('click',()=>track.scrollBy({left:step()}));
+dots.forEach((d,k)=>d.addEventListener('click',()=>track.scrollTo({left:slides[k].offsetLeft-slides[0].offsetLeft})));
+let raf;track.addEventListener('scroll',()=>{cancelAnimationFrame(raf);raf=requestAnimationFrame(update)},{passive:true});window.addEventListener('resize',update);update();});
