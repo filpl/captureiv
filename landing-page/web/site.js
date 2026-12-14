@@ -183,3 +183,15 @@ dots.forEach((d,k)=>d.setAttribute('aria-current',String(k===i)));prev.disabled=
 prev.addEventListener('click',()=>track.scrollBy({left:-step()}));next.addEventListener('click',()=>track.scrollBy({left:step()}));
 dots.forEach((d,k)=>d.addEventListener('click',()=>track.scrollTo({left:slides[k].offsetLeft-slides[0].offsetLeft})));
 let raf;track.addEventListener('scroll',()=>{cancelAnimationFrame(raf);raf=requestAnimationFrame(update)},{passive:true});window.addEventListener('resize',update);update();});
+
+// Home: documentation savings estimate (all figures come from the visitor's own inputs).
+document.querySelectorAll('[data-calc]').forEach(form=>{const $=s=>form.querySelector(s),val=id=>Number($('#'+id).value);
+const money=n=>'$'+Math.round(n).toLocaleString('en-US'),num=n=>Math.round(n).toLocaleString('en-US');
+const label=(el)=>{const v=Number(el.value),u=el.dataset.unit;return u==='$'?'$'+v+'/h':u==='%'?v+'%':(v%1?v.toFixed(1):v)+' '+(v===1?u.replace(/s$/,''):u)};
+const update=()=>{form.querySelectorAll('input[type=range]').forEach(el=>{el.style.setProperty('--fill',((el.value-el.min)/(el.max-el.min)*100)+'%');const o=form.querySelector(`[data-out="${el.id}"]`);if(o)o.textContent=label(el)});
+const months=val('calc-months'),perMonth=val('calc-visits')*val('calc-people')*val('calc-hours')+val('calc-search'),pct=val('calc-pct')/100,rate=val('calc-rate');
+const nowH=perMonth*months,savedH=nowH*pct,civH=nowH-savedH;
+const set=(k,t)=>{const e=form.querySelector(`[data-res="${k}"]`);if(e)e.textContent=t};
+set('total',money(savedH*rate));set('monthly',money(perMonth*pct*rate));set('hours',num(savedH));set('days',num(savedH/8));set('now',num(nowH)+' h');set('civ',num(civH)+' h');
+form.querySelector('[data-bar="now"]').style.width='100%';form.querySelector('[data-bar="civ"]').style.width=(nowH?civH/nowH*100:0)+'%'};
+form.addEventListener('input',update);update();});
