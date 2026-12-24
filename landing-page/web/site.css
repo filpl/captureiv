@@ -865,4 +865,4 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 .bp-anim .mep-model .duct,.bp-anim .mep-model .tray{fill:none;stroke:var(--bp-ink);stroke-width:2}
 .bp-anim .mep-model .tray{stroke:var(--bp-accent);stroke-dasharray:6 3}
 .bp-anim .mep-model .pipe{fill:none;stroke:var(--bp-accent);stroke-width:2.4}
-.product-quotes+.capture-split{margin-top:0}
+.capture-split:has(+.product-quotes){margin-top:0}
