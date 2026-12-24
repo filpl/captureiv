@@ -5195,10 +5195,10 @@ def upload_project_photo_reference():
     photo = request.files.get("photo_reference")
     if not project or not photo or not photo.filename or extension(photo.filename) not in {"jpg", "jpeg", "png", "webp"}:
         flash("Choose a JPG, PNG, or WebP site image.", "error")
-        return redirect(f"/admin/site-capture?map_project={quote(project)}#photos")
+        return redirect(url_for("site_capture", map_project=project, _anchor="photos"))
     if not project_capacity_available(project):
         flash("The project limit for this plan has been reached.", "error")
-        return redirect(f"/admin/site-capture?map_project={quote(project)}#photos")
+        return redirect(url_for("site_capture", map_project=project, _anchor="photos"))
     stored = None
     try:
         reference = ProjectPhotoReference.query.filter_by(project=project).first()
@@ -5222,7 +5222,7 @@ def upload_project_photo_reference():
             release_storage_reservation(stored[4])
         app.logger.exception("Photo reference upload failed")
         flash("Photo reference upload failed.", "error")
-    return redirect(f"/admin/site-capture?map_project={quote(project)}#photos")
+    return redirect(url_for("site_capture", map_project=project, _anchor="photos"))
 
 
 @app.post("/admin/projects/photo-annotations")
@@ -5729,7 +5729,7 @@ def upload_batch():
     else:
         message = "No videos were uploaded" + (f". Skipped: {skipped_text}" if skipped else "") + ". Use MP4, MOV, M4V, WEBM or AVI files that haven't been uploaded already."
     if request.form.get("return_to") == "uploads":
-        target = f"/admin/upload?map_project={quote(project)}&map_date={date_value.isoformat()}#uploads"
+        target = url_for("site_capture", map_project=project, map_date=date_value.isoformat(), _anchor="uploads")
     else:
         target = url_for("admin") + "#recent-flights" if current_user.is_admin else url_for("dashboard")
     return finish(message, bool(created), target)
@@ -6058,10 +6058,10 @@ def upload_project_map():
         return redirect(url_for("site_capture") + "#videos")
     if module not in {"image", "ortho"} or not map_file or not map_file.filename or extension(map_file.filename) not in allowed:
         flash("Choose an image for Site image mode or a GeoTIFF for Orthomosaic mode.", "error")
-        return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
+        return redirect(url_for("site_capture", map_project=project, _anchor="videos"))
     if not project_capacity_available(project):
         flash("The project limit for this plan has been reached.", "error")
-        return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
+        return redirect(url_for("site_capture", map_project=project, _anchor="videos"))
     stored = None
     try:
         site_map = ProjectSiteMap.query.filter_by(project=project).first()
@@ -6096,7 +6096,7 @@ def upload_project_map():
             release_storage_reservation(stored[4])
         app.logger.exception("Project map upload failed")
         flash("Map upload failed.", "error")
-    return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
+    return redirect(url_for("site_capture", map_project=project, _anchor="videos"))
 
 
 def parse_image_bounds(value):
@@ -6165,7 +6165,7 @@ def save_project_site_setup():
         abort(400, "Add a name for the site boundary")
     if not project_capacity_available(project):
         flash("The project limit for this plan has been reached.", "error")
-        return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
+        return redirect(url_for("site_capture", map_project=project, _anchor="videos"))
     try:
         lat = float(request.form.get("center_lat", ""))
         lng = float(request.form.get("center_lng", ""))
@@ -6189,7 +6189,7 @@ def save_project_site_setup():
     db.session.commit()
     audit("site_setup", "project", project, f"Saved {module} site reference")
     flash("Project site setup saved.", "success")
-    return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
+    return redirect(url_for("site_capture", map_project=project, _anchor="videos"))
 
 
 @app.post("/admin/projects/paths")
@@ -6259,7 +6259,8 @@ def save_project_flight_path():
     db.session.commit()
     audit("save_flight_path", "project", project, f"Saved {name} for {date_value}")
     flash("Flight path saved.", "success")
-    return redirect(f"/admin/site-capture?map_project={quote(project)}&map_date={date_value.isoformat()}#{'overview' if request.form.get('return_to') == 'overview' else 'videos'}")
+    return redirect(url_for("site_capture", map_project=project, map_date=date_value.isoformat(),
+                            _anchor="overview" if request.form.get("return_to") == "overview" else "videos"))
 
 
 @app.post("/admin/projects/paths/<int:path_id>/delete")
@@ -6271,7 +6272,7 @@ def delete_project_flight_path(path_id):
     db.session.delete(path)
     db.session.commit()
     audit("delete_flight_path", "project", project, f"Deleted route {path.name}")
-    return redirect(f"/admin/site-capture?map_project={quote(project)}&map_date={date_value.isoformat()}#videos")
+    return redirect(url_for("site_capture", map_project=project, map_date=date_value.isoformat(), _anchor="videos"))
 
 
 def utility_line_data(line):
@@ -6408,7 +6409,7 @@ def utility_reply(message, ok=True, status=200):
     if request.headers.get("X-Requested-With") == "XMLHttpRequest":
         return jsonify({"ok": ok, "message": message, "utilities": project_utility_data(project) if ok else None}), status
     flash(message, "success" if ok else "error")
-    return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
+    return redirect(url_for("site_capture", map_project=project, _anchor="videos"))
 
 
 @app.post("/admin/projects/utilities")

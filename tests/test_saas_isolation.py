@@ -270,6 +270,35 @@ class TenantIsolationTests(unittest.TestCase):
         page = client.get("/admin/site-capture?map_project=A%20project")
         self.assertIn(b'data-image-bounds="[[40.27, -76.89], [40.28, -76.88]]"', page.data)
 
+    def test_site_capture_actions_return_to_the_site_capture_map(self):
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_user_id"] = str(self.user_a_id); state["_fresh"] = True
+        page = client.get("/admin/site-capture?map_project=A%20project")
+        csrf = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
+        base = "/admin/site-capture?map_project=A+project&map_date=2026-10-19"
+        route = {"_csrf": csrf, "project": "A project", "date": "2026-10-19", "name": "Redirect check",
+                 "direction": "Custom path", "points": "[[40.27, -76.89], [40.28, -76.88]]"}
+        saved = client.post("/admin/projects/paths", data=route)
+        self.assertEqual(saved.status_code, 302, saved.get_data(as_text=True))
+        self.assertEqual(saved.headers["Location"], base + "#videos")
+        overview = client.post("/admin/projects/paths", data={**route, "return_to": "overview"})
+        self.assertEqual(overview.headers["Location"], base + "#overview")
+        setup = client.post("/admin/projects/site-setup", data={"_csrf": csrf, "project": "A project", "module": "map"})
+        self.assertEqual(setup.headers["Location"], "/admin/site-capture?map_project=A+project#videos")
+        with portal.app.app_context():
+            path_ids = [p.id for p in portal.ProjectFlightPath.query.filter_by(project="A project", name="Redirect check")]
+        for path_id in path_ids:
+            deleted = client.post(f"/admin/projects/paths/{path_id}/delete", data={"_csrf": csrf})
+            self.assertEqual(deleted.headers["Location"], base + "#videos")
+        with patch.object(portal, "save_upload", return_value=None):
+            batch = client.post("/admin/upload-batch", data={
+                "_csrf": csrf, "date": "2026-10-19", "project": "A project", "return_to": "uploads",
+                "directions": ["W-E"], "titles": ["Redirect check"],
+                "videos": (BytesIO(b"\x00\x00\x00\x18ftypmp42"), "redirect.mp4"),
+            }, content_type="multipart/form-data")
+        self.assertEqual(batch.headers["Location"], base + "#uploads")
+
     def test_route_video_r2_upload_accepts_route_directions(self):
         """Site capture sends spelled-out route directions; they map to the stored short codes."""
         storage = FakeMultipartStorage()
