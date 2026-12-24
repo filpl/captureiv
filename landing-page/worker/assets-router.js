@@ -20,7 +20,7 @@ const security = {
 const SECURITY_TXT = 'Contact: mailto:support@captureiv.com\nExpires: 2027-11-12T00:00:00.000Z\nPreferred-Languages: en\n' +
   'Canonical: https://www.captureiv.com/.well-known/security.txt\nPolicy: https://www.captureiv.com/contact\n';
 const aliases = {
-  '/': 'index.html', '/platform': 'platform.html', '/services': 'services.html', '/resources': 'resources.html', '/resources/drone-photogrammetry': 'resource-drone-photogrammetry.html', '/resources/360-progress-tracking': 'resource-360-progress-tracking.html', '/resources/laser-scanning': 'resource-laser-scanning.html', '/solutions': 'solutions.html',
+  '/': 'index.html', '/platform': 'platform.html', '/services': 'services.html', '/resources': 'resources.html', '/resources/drone-photogrammetry': 'resource-drone-photogrammetry.html', '/resources/360-progress-tracking': 'resource-360-progress-tracking.html', '/resources/laser-scanning': 'resource-laser-scanning.html', '/resources/concrete-scanning': 'resource-concrete-scanning.html', '/resources/mep-scanning': 'resource-mep-scanning.html', '/solutions': 'solutions.html',
   '/clients': 'clients.html', '/about': 'about.html', '/about-us': 'about.html',
   '/contact': 'contact.html', '/pricing': 'pricing.html', '/network': 'network.html',
 };

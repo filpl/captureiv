@@ -27,7 +27,7 @@ const escape = value => value.replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt
 const allowed = new Set(['.html', '.css', '.js', '.svg', '.jpg', '.png', '.mp4']);
 // Public address and company facts for search engines (structured data, canonical URLs, sitemap).
 const SITE = 'https://www.captureiv.com';
-const routes = {'index.html': '/', 'platform.html': '/platform', 'services.html': '/services', 'resources.html': '/resources', 'resource-drone-photogrammetry.html': '/resources/drone-photogrammetry', 'resource-360-progress-tracking.html': '/resources/360-progress-tracking', 'resource-laser-scanning.html': '/resources/laser-scanning', 'solutions.html': '/solutions', 'clients.html': '/clients',
+const routes = {'index.html': '/', 'platform.html': '/platform', 'services.html': '/services', 'resources.html': '/resources', 'resource-drone-photogrammetry.html': '/resources/drone-photogrammetry', 'resource-360-progress-tracking.html': '/resources/360-progress-tracking', 'resource-laser-scanning.html': '/resources/laser-scanning', 'resource-concrete-scanning.html': '/resources/concrete-scanning', 'resource-mep-scanning.html': '/resources/mep-scanning', 'solutions.html': '/solutions', 'clients.html': '/clients',
   'about.html': '/about', 'contact.html': '/contact', 'pricing.html': '/pricing', 'network.html': '/network'};
 const organization = {
   '@context': 'https://schema.org', '@type': 'Organization', '@id': `${SITE}/#organization`,

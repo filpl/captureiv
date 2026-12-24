@@ -851,3 +851,17 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 @media(max-width:980px){.article-layout{grid-template-columns:1fr}.article-toc{display:none}.resource-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
 @media(max-width:760px){.article-hero-grid,.resource-grid,.resource-grid-2{grid-template-columns:1fr}.article-body{font-size:17px}.article-body .article-lead{font-size:19px}}
 @media(prefers-reduced-motion:reduce){.resource-card{transition:none}.resource-card:hover{transform:none}}
+.bp-anim .gpr-found .slab-fill{fill:var(--bp-fill)}
+.bp-anim .gpr-found .rebar path{fill:none;stroke:var(--bp-ink);stroke-opacity:.55;stroke-width:1.3}
+.bp-anim .gpr-found .conduit{fill:none;stroke:var(--bp-accent);stroke-width:3;stroke-linecap:round}
+.bp-anim .gpr-found .tendon{fill:none;stroke:#e0663c;stroke-width:2.6;stroke-dasharray:8 5;stroke-linecap:round}
+.bp-anim .gpr-cart .body{fill:var(--bp-chip);stroke:var(--bp-ink);stroke-width:1.8}
+.bp-anim .gpr-cart .wheel{fill:var(--bp-ink)}
+.bp-anim .gpr-cart .sensor{stroke:var(--bp-accent);stroke-width:3;stroke-linecap:round}
+.bp-anim .core circle{fill:var(--bp-fill2);stroke:var(--bp-accent);stroke-width:2}
+.bp-anim .core path{stroke:var(--bp-accent);stroke-width:1.8}
+.bp-anim .labels .lbl-c{fill:var(--bp-accent)}
+.bp-anim .labels .lbl-t{fill:#e0663c}
+.bp-anim .mep-model .duct,.bp-anim .mep-model .tray{fill:none;stroke:var(--bp-ink);stroke-width:2}
+.bp-anim .mep-model .tray{stroke:var(--bp-accent);stroke-dasharray:6 3}
+.bp-anim .mep-model .pipe{fill:none;stroke:var(--bp-accent);stroke-width:2.4}
