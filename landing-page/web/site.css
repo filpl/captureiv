@@ -865,3 +865,5 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 .bp-anim .mep-model .duct,.bp-anim .mep-model .tray{fill:none;stroke:var(--bp-ink);stroke-width:2}
 .bp-anim .mep-model .tray{stroke:var(--bp-accent);stroke-dasharray:6 3}
 .bp-anim .mep-model .pipe{fill:none;stroke:var(--bp-accent);stroke-width:2.4}
+.home-hero::before{background:radial-gradient(ellipse at 70% 40%,#ffffff0d 0%,#ffffff00 60%),linear-gradient(#ffffff1a 1px,transparent 1px) 0 0/56px 56px,linear-gradient(90deg,#ffffff1a 1px,transparent 1px) 0 0/56px 56px,#050505}
+@media(max-width:760px){.home-hero::before{background:linear-gradient(#ffffff1a 1px,transparent 1px) 0 0/40px 40px,linear-gradient(90deg,#ffffff1a 1px,transparent 1px) 0 0/40px 40px,#050505}}
