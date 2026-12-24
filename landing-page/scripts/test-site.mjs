@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import {contact} from '../worker/contact.js';
 const source=fs.readFileSync('dist/server/index.js','utf8');
 const {default:site}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'));
-for(const route of ['/','/platform','/services','/resources','/resources/drone-photogrammetry','/resources/360-progress-tracking','/resources/laser-scanning','/resources/concrete-scanning','/resources/mep-scanning','/solutions','/clients','/about','/contact','/pricing']){
+for(const route of ['/','/platform','/services','/resources','/industries','/resources/drone-photogrammetry','/resources/360-progress-tracking','/resources/laser-scanning','/resources/concrete-scanning','/resources/mep-scanning','/solutions','/clients','/about','/contact','/pricing']){
  const response=await site.fetch(new Request('https://construct.test'+route),{});
  assert.equal(response.status,200,route);const html=await response.text();
  assert.match(html,/Capture IV/);assert.doesNotMatch(html,/>[^<]*SKYBUILT/i);
@@ -28,6 +28,6 @@ const limited={prepare(){return {bind(){return {run:async()=>({success:true,meta
 assert.equal((await contact(req(),{DB:limited})).status,429);
 const broken={prepare(){throw Error('synthetic unavailable storage')}};
 assert.equal((await contact(req(),{DB:broken})).status,503);
-console.log('Fourteen routes and internal links pass. Contact validation, origin checks, persistence calls, rate limiting and storage failures pass.');
+console.log('Fifteen routes and internal links pass. Contact validation, origin checks, persistence calls, rate limiting and storage failures pass.');
 
 const portal=await site.fetch(new Request('https://construct.test/portal'),{});assert.equal(portal.status,302);assert.ok(portal.headers.get('Location'));console.log('Legacy /portal redirects directly to the configured platform login.');

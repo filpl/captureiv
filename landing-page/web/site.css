@@ -866,3 +866,14 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 .bp-anim .mep-model .tray{stroke:var(--bp-accent);stroke-dasharray:6 3}
 .bp-anim .mep-model .pipe{fill:none;stroke:var(--bp-accent);stroke-width:2.4}
 .capture-split:has(+.product-quotes){margin-top:0}
+.industries-list{padding:0 0 clamp(56px,7vw,96px)}
+.industry-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:20px}
+.industry-card{display:flex;flex-direction:column;background:#fff;border:1px solid #e3e8ee;border-radius:16px;padding:28px;box-shadow:0 1px 2px #1427330a;transition:border-color .2s,box-shadow .2s,transform .2s}
+.industry-card:hover{border-color:#c9d8ec;box-shadow:0 14px 34px #14273314;transform:translateY(-2px)}
+.industry-icon{display:inline-grid;place-items:center;width:58px;height:58px;border-radius:12px;background:#eef4fd;color:#1769d2;margin-bottom:20px}
+.industry-icon svg{width:34px;height:34px}
+.industry-card h2{font-size:20px;font-weight:600;letter-spacing:-.4px;line-height:1.25;margin:0 0 10px;color:#142733}
+.industry-card p{margin:0 0 22px;color:#5b707a;font-size:15.5px;line-height:1.65;flex:1}
+.industry-card .text-link{align-self:flex-start;font-size:15px}
+@media(max-width:1000px){.industry-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:640px){.industry-grid{grid-template-columns:1fr}.industry-card{padding:22px}}
