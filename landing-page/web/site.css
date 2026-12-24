@@ -867,3 +867,19 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 .bp-anim .mep-model .pipe{fill:none;stroke:var(--bp-accent);stroke-width:2.4}
 .home-hero::before{background:radial-gradient(ellipse at 70% 40%,#ffffff0d 0%,#ffffff00 60%),linear-gradient(#ffffff1a 1px,transparent 1px) 0 0/56px 56px,linear-gradient(90deg,#ffffff1a 1px,transparent 1px) 0 0/56px 56px,#050505}
 @media(max-width:760px){.home-hero::before{background:linear-gradient(#ffffff1a 1px,transparent 1px) 0 0/40px 40px,linear-gradient(90deg,#ffffff1a 1px,transparent 1px) 0 0/40px 40px,#050505}}
+.home-hero::before{background:radial-gradient(ellipse at 70% 40%,#1769d20a 0%,#1769d200 60%),linear-gradient(#14273314 1px,transparent 1px) 0 0/56px 56px,linear-gradient(90deg,#14273314 1px,transparent 1px) 0 0/56px 56px,#fff}
+@media(max-width:760px){.home-hero::before{background:linear-gradient(#14273314 1px,transparent 1px) 0 0/40px 40px,linear-gradient(90deg,#14273314 1px,transparent 1px) 0 0/40px 40px,#fff}}
+.home-hero h1{color:#142733 !important}
+.home-hero h1 em{color:#1769d2 !important}
+.home-hero .eyebrow{color:#1769d2 !important}
+.home-hero .hero-copy p,.home-hero .intro-strip p{color:#4f6470 !important}
+.home-hero .intro-strip h3{color:#142733 !important}
+.home-hero .text-link{color:#142733 !important;border-color:#1769d2 !important}
+.home-hero .intro-strip,.home-hero .intro-strip article{border-color:#14273322 !important}
+.home-hero h1,.home-hero .eyebrow,.home-hero .hero-copy p,.home-hero .intro-strip h3,.home-hero .intro-strip p,.home-hero .text-link{text-shadow:none !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo{color:#0b1530 !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .nav-links a:not(.button),body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions .signin-link{color:#33474f !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .nav-links a[aria-current=page]{color:#0b1530 !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .menu{color:#0b1530 !important;border-color:#d9dee5 !important;background:#fff}
+body:has(.home-hero) .nav:not(.is-scrolled) .nav-links a:not(.button),body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions .signin-link,body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo{text-shadow:none !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:none}
