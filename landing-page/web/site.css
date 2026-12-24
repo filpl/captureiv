@@ -609,8 +609,8 @@ h1 em,.hero h1 em{color:#1f7bff !important}
 /* Home hero: construction photo under a dark overlay, white text, transparent header on top */
 html,body{overflow-x:clip}
 .home-hero{position:relative;isolation:isolate}
-.home-hero::before{content:"";position:absolute;z-index:-1;top:-90px;bottom:0;left:50%;width:100vw;transform:translateX(-50%);background:linear-gradient(90deg,#05080dE0 0%,#05080dB3 45%,#05080d4D 100%),linear-gradient(180deg,#05080d66 0%,#05080d00 30%,#05080dCC 100%),url(/hero-workers.jpg) 0% 30%/max(140%,1500px) auto no-repeat,#0c1420}
-@media(max-width:760px){.home-hero::before{background:linear-gradient(180deg,#05080dCC 0%,#05080d99 40%,#05080dE6 100%),url(/hero-workers.jpg) 62% center/cover no-repeat,#0c1420}}
+.home-hero::before{content:"";position:absolute;z-index:-1;top:-90px;bottom:0;left:50%;width:100vw;transform:translateX(-50%);background:linear-gradient(90deg,#05080dE0 0%,#05080dB3 45%,#05080d4D 100%),linear-gradient(180deg,#05080d66 0%,#05080d00 30%,#05080dCC 100%),url(/hero-site-aerial.jpg) 0% 30%/max(140%,1500px) auto no-repeat,#0c1420}
+@media(max-width:760px){.home-hero::before{background:linear-gradient(180deg,#05080dCC 0%,#05080d99 40%,#05080dE6 100%),url(/hero-site-aerial.jpg) 62% center/cover no-repeat,#0c1420}}
 .home-hero h1{color:#fff !important}
 .home-hero h1 em{color:#5aa2ff !important}
 .home-hero .eyebrow{color:#7db4ff !important}
@@ -641,8 +641,8 @@ body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .menu{color:#0b
 .home-rest{position:relative;z-index:1;background:#f7f9fa;box-shadow:0 -24px 60px #0007}
 .home-rest>:first-child{border-top-left-radius:0;border-top-right-radius:0}
 /* Brighter home photo: lighter overlay, darkest only behind the text */
-.home-hero::before{background:linear-gradient(90deg,#05080d9E 0%,#05080d66 40%,#05080d14 75%,#05080d00 100%),linear-gradient(180deg,#05080d40 0%,#05080d00 22%,#05080d00 62%,#05080dA6 100%),url(/hero-workers.jpg) 0% 30%/max(140%,1500px) auto no-repeat,#0c1420}
-@media(max-width:760px){.home-hero::before{background:linear-gradient(180deg,#05080d8C 0%,#05080d59 40%,#05080dB3 100%),url(/hero-workers.jpg) 62% center/cover no-repeat,#0c1420}}
+.home-hero::before{background:linear-gradient(90deg,#05080d9E 0%,#05080d66 40%,#05080d14 75%,#05080d00 100%),linear-gradient(180deg,#05080d40 0%,#05080d00 22%,#05080d00 62%,#05080dA6 100%),url(/hero-site-aerial.jpg) 0% 30%/max(140%,1500px) auto no-repeat,#0c1420}
+@media(max-width:760px){.home-hero::before{background:linear-gradient(180deg,#05080d8C 0%,#05080d59 40%,#05080dB3 100%),url(/hero-site-aerial.jpg) 62% center/cover no-repeat,#0c1420}}
 .home-hero h1,.home-hero .eyebrow,.home-hero .hero-copy p,.home-hero .intro-strip h3,.home-hero .intro-strip p{text-shadow:0 1px 2px #0009,0 2px 18px #0006}
 .home-hero .hero-copy p,.home-hero .intro-strip p{color:#f1f4f8 !important}
 .home-hero .hero-copy p,.home-hero .intro-strip p,.home-hero .eyebrow{text-shadow:0 1px 2px #000c,0 2px 14px #000a}
@@ -652,8 +652,8 @@ body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions .signin-link{color:#fff
 body:has(.home-hero) .nav:not(.is-scrolled) .nav-links a:not(.button),body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions .signin-link,body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo{text-shadow:0 1px 2px #0009,0 1px 12px #0006}
 body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shadow(0 1px 2px #0009)}
 /* Home photo: a little dimmer (between the original and the bright version) */
-.home-hero::before{background:linear-gradient(90deg,#05080dBF 0%,#05080d8C 42%,#05080d33 75%,#05080d14 100%),linear-gradient(180deg,#05080d4D 0%,#05080d00 24%,#05080d00 60%,#05080dB8 100%),url(/hero-workers.jpg) 0% 30%/max(140%,1500px) auto no-repeat,#0c1420}
-@media(max-width:760px){.home-hero::before{background:linear-gradient(180deg,#05080dAD 0%,#05080d7A 40%,#05080dCC 100%),url(/hero-workers.jpg) 62% center/cover no-repeat,#0c1420}}
+.home-hero::before{background:linear-gradient(90deg,#05080dBF 0%,#05080d8C 42%,#05080d33 75%,#05080d14 100%),linear-gradient(180deg,#05080d4D 0%,#05080d00 24%,#05080d00 60%,#05080dB8 100%),url(/hero-site-aerial.jpg) 0% 30%/max(140%,1500px) auto no-repeat,#0c1420}
+@media(max-width:760px){.home-hero::before{background:linear-gradient(180deg,#05080dAD 0%,#05080d7A 40%,#05080dCC 100%),url(/hero-site-aerial.jpg) 62% center/cover no-repeat,#0c1420}}
 /* Home hero: slightly smaller type */
 .home-hero h1{font-size:clamp(34px,4.6vw,70px);letter-spacing:-2px}
 .home-hero .hero-copy p{font-size:16.5px}
@@ -772,3 +772,4 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 @media(max-width:900px){.calc-head,.calc{grid-template-columns:1fr}.calc-result{position:static}}
 @media(max-width:480px){.calc-stats{grid-template-columns:1fr 1fr}.calc-stats div:last-child{grid-column:1/-1}.calc-bar{grid-template-columns:1fr 56px}.calc-bar span{grid-column:1/-1}}
 @media(prefers-reduced-motion:reduce){.calc-bar em{transition:none}}
+@media(min-width:761px){.home-hero::before{background-size:cover;background-position:center 40%}}
