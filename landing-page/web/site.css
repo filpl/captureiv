@@ -788,3 +788,19 @@ body:has(.home-hero) .nav:not(.is-scrolled) .civ-logo .civ-mark{filter:drop-shad
 @media(max-width:860px){.svc-panel{grid-template-columns:1fr;gap:24px}}
 @media(prefers-reduced-motion:reduce){.svc-panel{animation:none}}
 .svc-tabs,.svc-panel{scroll-margin-top:110px}
+.capture-split.capture-light{background:#fff;box-shadow:0 0 0 100vmax #fff}
+.capture-light .eyebrow{color:#1769d2}
+.capture-light .eyebrow .dot{background:#1769d2;box-shadow:0 0 0 4px #1769d21f}
+.capture-light .section-intro h2,.capture-light .capture-copy h3{color:#142733}
+.capture-light .section-intro>p:last-child,.capture-light .capture-copy>p,.capture-light .capture-copy>p+p{color:#526873}
+.capture-light .capture-kicker{color:#1769d2}
+.capture-light .capture-features li{color:#36505a}
+.capture-light .capture-features li:before{background:#e3eefc;color:#1769d2}
+.capture-light .text-link{color:#142733;border-color:#1769d2}
+.capture-light .text-link:hover{color:#1769d2}
+.capture-light .capture-shot{border:1px solid #e3e9ee;box-shadow:0 24px 60px #14273320}
+.capture-light .svc-tablist{border-bottom-color:#dfe5ea}
+.capture-light .svc-tab{color:#5b6b75}
+.capture-light .svc-tab:hover{color:#142733}
+.capture-light .svc-tab[aria-selected="true"]{color:#1769d2;border-bottom-color:#1769d2}
+.capture-light .svc-tab:focus-visible{outline-color:#1769d2}
