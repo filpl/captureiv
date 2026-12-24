@@ -195,3 +195,7 @@ const set=(k,t)=>{const e=form.querySelector(`[data-res="${k}"]`);if(e)e.textCon
 set('total',money(savedH*rate));set('monthly',money(perMonth*pct*rate));set('hours',num(savedH));set('days',num(savedH/8));set('now',num(nowH)+' h');set('civ',num(civH)+' h');
 form.querySelector('[data-bar="now"]').style.width='100%';form.querySelector('[data-bar="civ"]').style.width=(nowH?civH/nowH*100:0)+'%'};
 form.addEventListener('input',update);update();});
+document.querySelectorAll('[data-svc-tabs]').forEach(root=>{const tabs=[...root.querySelectorAll('[role="tab"]')];
+const show=(t,focus)=>{tabs.forEach(x=>{const on=x===t;x.setAttribute('aria-selected',on);x.tabIndex=on?0:-1;document.getElementById(x.getAttribute('aria-controls')).hidden=!on});if(focus)t.focus();t.scrollIntoView({block:'nearest',inline:'nearest'})};
+tabs.forEach((t,i)=>{t.addEventListener('click',()=>{show(t);history.replaceState(null,'','#'+t.getAttribute('aria-controls'))});t.addEventListener('keydown',e=>{let j=null;if(e.key==='ArrowRight')j=(i+1)%tabs.length;else if(e.key==='ArrowLeft')j=(i-1+tabs.length)%tabs.length;else if(e.key==='Home')j=0;else if(e.key==='End')j=tabs.length-1;if(j!==null){e.preventDefault();show(tabs[j],true)}})});
+const fromHash=()=>{const t=tabs.find(x=>'#'+x.getAttribute('aria-controls')===location.hash);if(t){show(t);root.scrollIntoView({block:'start'})}};fromHash();addEventListener('hashchange',fromHash);});
