@@ -902,3 +902,7 @@ body .nav .nav-links .nav-drop .nav-drop-menu a[aria-current=page]{background:tr
 body:has(.home-hero) .nav:not(.is-scrolled) .nav-drop-toggle{color:#fff;filter:drop-shadow(0 1px 2px #0009)}
 body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .nav-links a:not(.button){text-shadow:none !important}
 @media(max-width:760px){body .nav .nav-links .nav-drop .nav-drop-menu a:not(.button){border-bottom:0 !important}}
+.nav .nav-actions a.button.demo-button{background:transparent !important;color:#1769d2 !important;border-color:#1f7bff !important;box-shadow:none !important}
+.nav .nav-actions a.button.demo-button:hover{background:#1f7bff12 !important;border-color:#1668e6 !important}
+body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions a.button.demo-button{color:#fff !important;border-color:#ffffffb3 !important;background:#0b15302e !important;text-shadow:0 1px 2px #0009}
+body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions a.button.demo-button:hover{background:#ffffff1f !important;border-color:#fff !important}
