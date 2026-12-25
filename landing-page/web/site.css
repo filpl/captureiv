@@ -926,3 +926,12 @@ body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions a.button.demo-button:ho
 @media(max-width:760px){.viewer-screenshot-frame .demo-access-hotspot:before{width:26px;height:26px;border-width:2px;box-shadow:0 0 0 3px #4388ff30}.viewer-screenshot-frame .demo-access-hotspot:after{top:calc(100% + 6px);padding:5px 8px;font-size:10px;border-radius:5px}}
 .viewer-demo-section+.capture-split{margin-top:0}
 .viewer-demo-section{background:#fff}
+/* Software page: the sign-in window rises and settles into place as it comes into view. */
+.viewer-demo-section .viewer-demo.motion-reveal{opacity:0;transform:translateY(80px) scale(.93);filter:blur(6px);transition:opacity .9s ease,transform 1.15s cubic-bezier(.16,.84,.3,1),filter .9s ease;transition-delay:120ms}
+.viewer-demo-section .viewer-demo.motion-reveal.is-visible{opacity:1;transform:none;filter:none}
+@media(max-width:760px){.viewer-demo-section .viewer-demo.motion-reveal{transform:translateY(40px) scale(.96);filter:none}}
+@media(prefers-reduced-motion:reduce){.viewer-demo-section .viewer-demo.motion-reveal{opacity:1;transform:none;filter:none;transition:none}}
+.viewer-demo-section .viewer-demo.motion-reveal{transition:none}
+.viewer-demo-section .viewer-demo.motion-reveal.is-visible{transition:opacity .9s ease,transform 1.15s cubic-bezier(.16,.84,.3,1),filter .9s ease;transition-delay:150ms}
+@media(prefers-reduced-motion:reduce){.viewer-demo-section .viewer-demo.motion-reveal.is-visible{transition:none}}
+@media (scripting:enabled) and (prefers-reduced-motion:no-preference){.viewer-demo-section .viewer-demo:not(.is-visible){opacity:0}}

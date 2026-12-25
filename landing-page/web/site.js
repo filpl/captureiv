@@ -43,7 +43,7 @@ const revealTargets=document.querySelectorAll('.page-intro,.compact-section > ar
 const reducePageMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 if(revealTargets.length&&!reducePageMotion&&'IntersectionObserver'in window){
  const revealObserver=new IntersectionObserver(entries=>entries.forEach(entry=>{if(entry.isIntersecting){entry.target.classList.add('is-visible');revealObserver.unobserve(entry.target)}}),{threshold:.08,rootMargin:'0px 0px -5% 0px'});
- revealTargets.forEach((element,index)=>{element.classList.add('motion-reveal');element.style.setProperty('--reveal-delay',`${Math.min(index%5*60,240)}ms`);revealObserver.observe(element)});
+ revealTargets.forEach((element,index)=>{element.classList.add('motion-reveal');if(element.matches('.viewer-demo-section .viewer-demo'))void getComputedStyle(element).opacity;element.style.setProperty('--reveal-delay',`${Math.min(index%5*60,240)}ms`);revealObserver.observe(element)});
 }
 
 // Animated visitor walkthrough: enter the code, move into the viewer, select a route, show its media.
