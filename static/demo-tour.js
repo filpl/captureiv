@@ -1,6 +1,7 @@
 /* Guided tour for the public live demo: an on-screen pointer glides to each part of the
    viewer and explains it. It only points and highlights; it never clicks for the visitor.
-   Any click, key press or scroll by the visitor stops it, and "Show me around" replays it. */
+   It starts every time the demo opens. Any click, key press or scroll by the visitor stops it,
+   and "Show me around" replays it. People who ask for reduced motion get the same tour without the glide. */
 (function () {
   "use strict";
   var STEPS = [
@@ -12,7 +13,6 @@
     {sel: ".viewer-topnav-tabs a[href*='tab=media']", text: "Site photos and files are under Media."},
     {sel: ".viewer-demo-cta", text: "Ready for your own project? Start here."}
   ];
-  var STORE = "civ-demo-tour-seen";
   var reduce = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   var cursor, bubble, ring, bar, replay, timer = null, running = false, index = 0;
 
@@ -94,7 +94,6 @@
     running = true;
     document.body.classList.add("demo-tour-running");
     replay.classList.remove("is-on");
-    try { sessionStorage.setItem(STORE, "1"); } catch (e) { /* storage blocked */ }
     setTimeout(function () {
       document.addEventListener("pointerdown", onUser, true);
       document.addEventListener("keydown", onUser, true);
@@ -132,12 +131,15 @@
 
   function init() {
     build();
-    var seen = false;
-    try { seen = sessionStorage.getItem(STORE) === "1"; } catch (e) { /* storage blocked */ }
-    if (seen || reduce) { replay.classList.add("is-on"); return; }
-    setTimeout(start, 1400);
+    // Start as soon as the viewer's controls are on screen; don't wait for videos or the site image.
+    var waited = 0;
+    (function ready() {
+      if (steps().length >= 3 || waited >= 8000) { setTimeout(start, 700); return; }
+      waited += 200;
+      setTimeout(ready, 200);
+    })();
   }
 
-  if (document.readyState === "complete") init();
-  else window.addEventListener("load", init);
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init);
+  else init();
 })();
