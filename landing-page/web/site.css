@@ -918,3 +918,4 @@ body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions a.button.demo-button:ho
 .capture-split:not(.capture-light) .capture-row .capture-shot.motion-reveal.is-visible{transform:none}
 @media(max-width:760px){.capture-split:not(.capture-light) .capture-row .capture-shot.motion-reveal{transform:translateY(28px)}}
 @media(prefers-reduced-motion:reduce){.capture-split .capture-copy.motion-reveal>*,.capture-split .capture-copy.motion-reveal li{opacity:1 !important;transform:none !important;transition:none !important}}
+.sr-only{position:absolute!important;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap;border:0}
