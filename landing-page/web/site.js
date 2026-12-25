@@ -49,21 +49,32 @@ if(revealTargets.length&&!reducePageMotion&&'IntersectionObserver'in window){
 // Animated visitor walkthrough: enter the code, move into the viewer, select a route, show its media.
 const viewerDemo=document.querySelector('[data-viewer-demo]');
 if(viewerDemo){
- // Sign-in first: the example code types in, then the visitor clicks Open project and the
- // recording of the real live demo plays. When it ends, the sign-in starts again.
- const frame=viewerDemo.querySelector('[data-demo-frame]'),access=viewerDemo.querySelector('[data-demo-access]'),enterButton=viewerDemo.querySelector('[data-demo-enter]'),viewer=viewerDemo.querySelector('[data-demo-viewer]'),video=viewerDemo.querySelector('[data-demo-video]'),letters=[...viewerDemo.querySelectorAll('[data-demo-letter]')],status=viewerDemo.querySelector('[data-demo-status]'),replayButton=viewerDemo.querySelector('[data-demo-replay]'),code='DEMO';
+ // Sign-in, then the visitor clicks through the real live demo: a small circle pops up on
+ // the spot to click next (the flight route, View linked flight, then the video).
+ const frame=viewerDemo.querySelector('[data-demo-frame]'),access=viewerDemo.querySelector('[data-demo-access]'),enterButton=viewerDemo.querySelector('[data-demo-enter]'),viewer=viewerDemo.querySelector('[data-demo-viewer]'),letters=[...viewerDemo.querySelectorAll('[data-demo-letter]')],status=viewerDemo.querySelector('[data-demo-status]'),replayButton=viewerDemo.querySelector('[data-demo-replay]'),code='DEMO';
+ const images=[...viewerDemo.querySelectorAll('[data-step-img]')],video=viewerDemo.querySelector('[data-step-video]'),hotspot=viewerDemo.querySelector('[data-step-hotspot]'),hint=viewerDemo.querySelector('[data-step-hint]');
+ // Click areas as percentages of the window (left, top, width, height), the circle's spot inside it, and the hint.
+ const steps=[
+  {area:[47.7,30.3,12.9,3.2],dot:[97,50],label:'Click the flight route',aria:'Click the North elevation sweep flight route'},
+  {area:[42.2,26.9,11,2.9],dot:[99,50],label:'View the linked flight',aria:'Click View linked flight'},
+  {area:[32.15,27.15,35.69,33.68],dot:[50,50],label:'Play the flight video',aria:'Play the flight video'}];
  const reducedMotion=window.matchMedia('(prefers-reduced-motion: reduce)').matches;
- let timers=[];const later=(fn,ms)=>timers.push(setTimeout(fn,ms));const clear=()=>{timers.forEach(clearTimeout);timers=[]};
+ let timers=[],step=0;const later=(fn,ms)=>timers.push(setTimeout(fn,ms));const clear=()=>{timers.forEach(clearTimeout);timers=[]};
  const say=text=>{if(status)status.textContent=text};
- const reset=()=>{clear();frame.classList.remove('demo-map-active','demo-clicking');access.hidden=false;viewer.hidden=true;if(video){video.pause();try{video.currentTime=0}catch(e){}}if(replayButton)replayButton.hidden=true;letters.forEach(letter=>letter.textContent='');say('Waiting for project code…')};
- const showViewer=()=>{
-  clear();frame.classList.remove('demo-clicking');viewer.hidden=false;frame.classList.add('demo-map-active');
-  later(()=>access.hidden=true,650);say('Project opened · playing the live demo.');
-  if(video){const play=video.play();if(play&&play.catch)play.catch(()=>{})}
- };
+ const showStep=n=>{step=n;images.forEach((img,i)=>img.hidden=i!==Math.min(n,2));const s=steps[n];
+  if(!s){hotspot.hidden=true;return}
+  const [l,t,w,h]=s.area;Object.assign(hotspot.style,{left:l+'%',top:t+'%',width:w+'%',height:h+'%'});hotspot.style.setProperty('--dot-x',s.dot[0]+'%');hotspot.style.setProperty('--dot-y',s.dot[1]+'%');
+  hotspot.setAttribute('aria-label',s.aria);hint.textContent=s.label;hotspot.hidden=false;hotspot.classList.remove('is-popping');void hotspot.offsetWidth;hotspot.classList.add('is-popping');say(s.label)};
+ const reset=()=>{clear();frame.classList.remove('demo-map-active','demo-clicking');access.hidden=false;viewer.hidden=true;if(video){video.pause();video.hidden=true;try{video.currentTime=0}catch(e){}}hotspot.hidden=true;if(replayButton)replayButton.hidden=true;letters.forEach(letter=>letter.textContent='');say('Waiting for project code…')};
+ const showViewer=()=>{clear();viewer.hidden=false;frame.classList.add('demo-map-active');later(()=>access.hidden=true,650);showStep(0)};
+ hotspot?.addEventListener('click',()=>{
+  if(step<2){showStep(step+1);return}
+  hotspot.hidden=true;video.hidden=false;const play=video.play();if(play&&play.catch)play.catch(()=>{});say('Playing the flight video');
+ });
+ video?.addEventListener('click',()=>{if(video.paused)video.play();else video.pause()});
+ video?.addEventListener('ended',()=>{if(replayButton)replayButton.hidden=false;later(runDemo,reducedMotion?0:1800)});
  const runDemo=()=>{reset();say('Entering the example access code…');letters.forEach((letter,index)=>later(()=>{letter.textContent=code[index];if(index===code.length-1)say('Code entered · click Open project to continue')},reducedMotion?0:650+index*250))};
  enterButton?.addEventListener('click',showViewer);
- video?.addEventListener('ended',()=>{if(replayButton)replayButton.hidden=false;later(runDemo,reducedMotion?0:1800)});
  replayButton?.addEventListener('click',runDemo);
  if('IntersectionObserver'in window){const observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting)){runDemo();observer.disconnect()}},{threshold:.35});observer.observe(viewerDemo)}else runDemo();
 }

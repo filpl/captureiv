@@ -942,3 +942,25 @@ body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions a.button.demo-button:ho
 .demo-live-cta:hover{background:#1668e6}
 .demo-live-cta:focus-visible{outline:2px solid #fff;outline-offset:2px}
 @media(max-width:760px){.demo-live-cta{right:8px;bottom:8px;padding:7px 11px;font-size:11px}}
+/* Click-through live demo: step images, the flight video, and a small popping circle on the next click. */
+.demo-steps{background:#0b1530}
+.demo-step-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.demo-step-img[hidden],.demo-step-video[hidden],.demo-step-hotspot[hidden]{display:none}
+.demo-step-video{position:absolute;left:32.15%;top:27.15%;width:35.69%;height:33.68%;object-fit:contain;object-position:center top;background:#000;border-radius:4px;cursor:pointer;z-index:2}
+.demo-step-hotspot{position:absolute;z-index:3;padding:0;border:0;background:transparent;cursor:pointer;--dot-x:50%;--dot-y:50%}
+.demo-step-hotspot:before,.demo-step-hotspot:after{content:"";position:absolute;left:var(--dot-x);top:var(--dot-y);border-radius:50%;pointer-events:none}
+.demo-step-hotspot:before{width:16px;height:16px;margin:-8px 0 0 -8px;background:#1f7bff;border:2px solid #fff;box-shadow:0 2px 8px #0b153080}
+.demo-step-hotspot:after{width:16px;height:16px;margin:-8px 0 0 -8px;border:2px solid #1f7bff;animation:demo-dot-ring 1.5s ease-out infinite}
+.demo-step-hotspot.is-popping:before{animation:demo-dot-pop .45s cubic-bezier(.3,1.6,.5,1) both}
+@keyframes demo-dot-pop{0%{transform:scale(0);opacity:0}100%{transform:scale(1);opacity:1}}
+@keyframes demo-dot-ring{0%{transform:scale(1);opacity:.9}100%{transform:scale(2.8);opacity:0}}
+.demo-step-hint{position:absolute;left:var(--dot-x);top:calc(var(--dot-y) + 18px);transform:translateX(-50%);white-space:nowrap;padding:5px 9px;border-radius:6px;background:#0b1530;color:#fff;font-size:12px;font-weight:600;line-height:1.2;box-shadow:0 6px 16px #0b153040;pointer-events:none}
+.demo-step-hotspot:hover:before{background:#1668e6}
+.demo-step-hotspot:focus-visible{outline:2px solid #1f7bff;outline-offset:3px;border-radius:6px}
+/* Sign-in step: the same small popping circle instead of the large ring. */
+.viewer-screenshot-frame .demo-access-hotspot:before{width:16px;height:16px;border:2px solid #fff;background:#1f7bff;box-shadow:0 2px 8px #0b153080;animation:demo-dot-pop .45s cubic-bezier(.3,1.6,.5,1) both}
+.viewer-screenshot-frame .demo-access-hotspot{--dot-x:60%;--dot-y:50%}
+.viewer-screenshot-frame .demo-access-hotspot>i{display:none}
+@media(max-width:760px){.demo-step-hint{font-size:10px;padding:4px 7px;top:calc(var(--dot-y) + 14px)}.demo-step-hotspot:before,.demo-step-hotspot:after{width:12px;height:12px;margin:-6px 0 0 -6px}}
+@media(prefers-reduced-motion:reduce){.demo-step-hotspot:after{animation:none;opacity:0}.demo-step-hotspot.is-popping:before,.viewer-screenshot-frame .demo-access-hotspot:before{animation:none}}
+.viewer-screenshot-frame .demo-access-hotspot:before{transform:none;margin:-8px 0 0 -8px;left:60%;top:50%}
