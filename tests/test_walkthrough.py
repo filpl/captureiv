@@ -50,7 +50,7 @@ class WalkthroughTests(unittest.TestCase):
                 portal.CompanyMembership(company_id=other.id, user_id=users["other"].id, role="company_admin", status="active"),
                 portal.ProjectAssignment(company_id=walk.id, user_id=users["employee"].id, project="Tower A"),
                 portal.ProjectAccess(company_id=walk.id, project="Tower A", code="WKTA", allow_media=True),
-                portal.ProjectAccess(company_id=walk.id, project="Tower B", code="WKTB", allow_media=False),
+                portal.ProjectAccess(company_id=walk.id, project="Tower B", code="WKTB", allow_media=False, allow_walkthrough=False),
             ])
             portal.db.session.commit()
             cls.ids = {key: user.id for key, user in users.items()}
@@ -82,6 +82,12 @@ class WalkthroughTests(unittest.TestCase):
             "sheet_id": sheet.get_json()["id"], "name": "Walk", "date": "2026-10-21", "color": "#123456"})
         self.assertEqual(session.status_code, 200, session.get_data(as_text=True))
         return sheet.get_json()["id"], session.get_json()["id"]
+
+    def test_malformed_ids_are_rejected_without_server_errors(self):
+        admin = self.client_for("admin")
+        for bad in ["abc", [1], 1e300, -5, None, {"x": 1}]:
+            response = self.post(admin, "/walkthrough/api/sessions", json={"sheet_id": bad, "date": "2026-10-21"})
+            self.assertLess(response.status_code, 500, (bad, response.status_code))
 
     # ------------------------------------------------------- field capture
     def test_video_walk_keeps_timing_and_video_through_edits(self):

@@ -1,3 +1,4 @@
+from pathlib import Path
 """Small local regression tests for the new SaaS authorization boundary."""
 import os
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
@@ -73,7 +74,8 @@ class TenantIsolationTests(unittest.TestCase):
                 portal.Flight(company_id=company_a.id, flight_id="A-FLIGHT", date=date(2026, 10, 19), direction="W-E", title="Tenant A flight", filename="a.mp4", original_filename="a.mp4", uploaded_by=user_a.id, project="A project"),
                 portal.Flight(company_id=company_b.id, flight_id="B-FLIGHT", date=date(2026, 10, 19), direction="W-E", title="Tenant B flight", filename="b.mp4", original_filename="b.mp4", uploaded_by=user_b.id, project="B project"),
                 portal.Flight(company_id=company_a.id, flight_id="A-SECRET", date=date(2026, 10, 19), direction="W-E", title="Unassigned A project", filename="a-secret.mp4", original_filename="a-secret.mp4", uploaded_by=user_a.id, project="Unassigned project"),
-                portal.ProjectAccess(company_id=company_b.id, project="B project", code="BBBB", allow_media=False),
+                portal.ProjectAccess(company_id=company_b.id, project="B project", code="BBBB", allow_media=False,
+                                     allow_flight_scans=False, allow_walkthrough=False),
                 portal.ProjectFile(company_id=company_b.id, date=date(2026, 10, 19), name="Private doc", filename="private.pdf", uploaded_by=user_b.id, project="B project", file_size=12),
                 portal.ProjectAssignment(company_id=company_a.id, user_id=employee.id, project="A project"),
                 portal.SubscriptionPlan(name="Basic", description="Core plan", active=True, custom_pricing=False),
@@ -81,6 +83,11 @@ class TenantIsolationTests(unittest.TestCase):
             ])
             portal.db.session.commit()
             cls.user_a_id, cls.user_b_id, cls.employee_id = user_a.id, user_b.id, employee.id
+            cls.company_a_id, cls.company_b_id = company_a.id, company_b.id
+            # Flight row ids depend on what earlier test modules created, so look them up.
+            cls.flight_ids = {row.flight_id: row.id for row in portal.Flight.query.filter(
+                portal.Flight.company_id.in_([company_a.id, company_b.id])).all()}
+            portal.db.session.commit()
 
     def test_api_and_direct_object_reads_are_company_scoped(self):
         client = portal.app.test_client()
@@ -89,7 +96,7 @@ class TenantIsolationTests(unittest.TestCase):
         response = client.get("/api/flights")
         self.assertEqual(response.status_code, 200)
         self.assertEqual({row["title"] for row in response.get_json()["flights"]}, {"Tenant A flight", "Unassigned A project"})
-        self.assertEqual(client.get("/flight/2").status_code, 404)
+        self.assertEqual(client.get(f"/flight/{self.flight_ids['B-FLIGHT']}").status_code, 404)
 
     def test_uploaded_files_are_not_exposed_by_the_public_static_route(self):
         path = portal.UPLOAD_DIR / "private-static-route-regression.txt"
@@ -149,7 +156,7 @@ class TenantIsolationTests(unittest.TestCase):
         access_id = None
         with portal.app.app_context():
             access = portal.ProjectAccess(
-                company_id=1, project="Weekly code regression", code="WEEK",
+                company_id=self.company_a_id, project="Weekly code regression", code="WEEK",
                 share_token="weekly-code-regression-token", allow_media=True,
                 client_emails="client@example.test", code_email_message_id="<prior@example.test>",
                 last_code_email_at=portal.now_utc() - timedelta(days=8),
@@ -239,6 +246,56 @@ class TenantIsolationTests(unittest.TestCase):
             portal.db.session.commit()
         portal._last_rate_limit_cleanup = previous_cleanup
 
+    def _restore_storage_limit(self, company_id, limit):
+        with portal.app.app_context():
+            portal.db.session.get(portal.Company, company_id).storage_limit_bytes = limit
+            portal.db.session.commit()
+
+    def test_site_image_bounds_are_saved_for_editor_and_viewer(self):
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_user_id"] = str(self.user_a_id); state["_fresh"] = True
+        page = client.get("/admin/site-capture?map_project=A%20project")
+        csrf = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
+        bounds = [[40.27, -76.89], [40.28, -76.88]]
+        saved = client.post("/admin/projects/site-image-bounds", json={"project": "A project", "bounds": bounds},
+                            headers={"X-CSRF-Token": csrf})
+        self.assertEqual(saved.status_code, 200, saved.get_data(as_text=True))
+        bad = client.post("/admin/projects/site-image-bounds", json={"project": "A project", "bounds": [[41, 0], [40, 1]]},
+                          headers={"X-CSRF-Token": csrf})
+        self.assertEqual(bad.status_code, 400)
+        with portal.app.app_context():
+            setup = portal.ProjectSiteSetup.query.filter_by(project="A project").first()
+            self.assertEqual(json.loads(setup.image_bounds_json), bounds)
+        page = client.get("/admin/site-capture?map_project=A%20project")
+        self.assertIn(b'data-image-bounds="[[40.27, -76.89], [40.28, -76.88]]"', page.data)
+
+    def test_route_video_r2_upload_accepts_route_directions(self):
+        """Site capture sends spelled-out route directions; they map to the stored short codes."""
+        storage = FakeMultipartStorage()
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_user_id"] = str(self.user_a_id); state["_fresh"] = True
+        with patch.dict(os.environ, {"STORAGE_BACKEND": "r2"}):
+            page = client.get("/admin/upload", follow_redirects=True)
+        csrf = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
+        payload = {"filename": "route-pass.mp4", "size": 2048, "lastModified": 1760918400000,
+                   "project": "A project", "date": "2026-10-19", "direction": "North → South", "title": "Route pass"}
+        with portal.app.app_context():
+            company_id = portal.CompanyMembership.query.filter_by(user_id=self.user_a_id).one().company_id
+            company = portal.db.session.get(portal.Company, company_id)
+            old_limit, company.storage_limit_bytes = company.storage_limit_bytes, 1024 * 1024
+            portal.db.session.commit()
+        self.addCleanup(self._restore_storage_limit, company_id, old_limit)
+        with patch.dict(os.environ, {"STORAGE_BACKEND": "r2"}), patch.object(portal, "R2Storage", return_value=storage):
+            start = client.post("/admin/r2-upload/start", json=payload, headers={"X-CSRF-Token": csrf})
+        self.assertEqual(start.status_code, 200, start.get_data(as_text=True))
+        with portal.app.app_context():
+            transfer = portal.db.session.get(portal.UploadTransfer, start.get_json()["uploadId"])
+            self.assertEqual(transfer.direction, "N-S")
+        self.assertEqual(portal.normalize_direction("Custom path"), "Custom")
+        self.assertEqual(portal.normalize_direction("W-E"), "W-E")
+
     def test_r2_multipart_upload_resumes_enforces_quota_and_is_tenant_scoped(self):
         storage = FakeMultipartStorage()
         payload = {"filename": "site-flight.mp4", "size": 2048, "lastModified": 1760918400000,
@@ -248,7 +305,7 @@ class TenantIsolationTests(unittest.TestCase):
         with admin_client.session_transaction() as state:
             state["_user_id"] = str(self.user_a_id); state["_fresh"] = True
         with patch.dict(os.environ, {"STORAGE_BACKEND": "r2"}):
-            page = admin_client.get("/admin/upload")
+            page = admin_client.get("/admin/upload", follow_redirects=True)
         self.assertIn(b'data-r2-multipart="true"', page.data)
         self.assertIn(b"r2-upload.js", page.data)
         csrf = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
@@ -286,7 +343,7 @@ class TenantIsolationTests(unittest.TestCase):
             other_client = portal.app.test_client()
             with other_client.session_transaction() as state:
                 state["_user_id"] = str(self.user_b_id); state["_fresh"] = True
-            other_page = other_client.get("/admin/upload")
+            other_page = other_client.get("/admin/upload", follow_redirects=True)
             other_csrf = re.search(rb'name="_csrf" value="([^"]+)"', other_page.data).group(1).decode()
             denied = other_client.post(f"/admin/r2-upload/{transfer_id}/part-url", json={"partNumber": 1},
                                        headers={"X-CSRF-Token": other_csrf})
@@ -331,7 +388,7 @@ class TenantIsolationTests(unittest.TestCase):
         with patch.dict(os.environ, {"STORAGE_BACKEND": "r2"}), patch.object(portal, "R2Storage", return_value=storage):
             response = client.post("/admin/document", data={
                 "_csrf": csrf, "date": "2026-10-19", "name": "Private cloud document",
-                "project": "A project", "file": (BytesIO(b"private document bytes"), "site-report.pdf"),
+                "project": "A project", "file": (BytesIO(b"%PDF-1.4 private document bytes"), "site-report.pdf"),
             }, content_type="multipart/form-data")
             self.assertEqual(response.status_code, 302)
             self.assertEqual(len(storage.uploads), 1)
@@ -358,12 +415,13 @@ class TenantIsolationTests(unittest.TestCase):
         client = portal.app.test_client()
         with client.session_transaction() as state:
             state["_user_id"] = str(self.user_a_id); state["_fresh"] = True
-        response = client.get("/admin/upload")
+        response = client.get("/admin/upload", follow_redirects=True)
         self.assertEqual(response.status_code, 200)
+        # Admins land on Site capture's upload section, which reports progress and errors.
         self.assertIn(b"id=\"footage-form\"", response.data)
-        self.assertIn(b"id=\"upload-progress\"", response.data)
-        self.assertIn(b"id=\"retry-upload\"", response.data)
-        self.assertIn(b"xhr.upload.onprogress", response.data)
+        self.assertIn(b"id=\"batchUploadProgress\"", response.data)
+        self.assertIn(b"id=\"batchUploadError\"", response.data)
+        self.assertIn("onprogress", (Path(portal.app.static_folder) / "site-capture.js").read_text())
         with patch.dict(os.environ, {"STORAGE_BACKEND": "r2"}):
             capture = client.get("/admin/site-capture")
         self.assertEqual(capture.status_code, 200)
@@ -430,6 +488,37 @@ class TenantIsolationTests(unittest.TestCase):
         visible_flights = employee_client.get("/api/flights").get_json()["flights"]
         self.assertEqual({row["project"] for row in visible_flights}, {"A project"})
 
+    def test_admin_picks_viewer_tabs_without_breaking_the_link(self):
+        admin = portal.app.test_client()
+        with admin.session_transaction() as s:
+            s["_user_id"] = str(self.user_a_id); s["_fresh"] = True; s["_csrf"] = "t"
+        base = {"_csrf": "t", "project": "A project", "access_keyword": "TabsCode", "tabs_form": "1"}
+        admin.post("/admin/projects/access", data={**base, "allow_flight_scans": "on", "allow_media": "on",
+                                                   "allow_walkthrough": "on"})
+        with portal.app.app_context():
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
+            token = access.share_token
+        # Only the tabs change: same link, Media hidden from the client.
+        resp = admin.post("/admin/projects/access", data={**base, "allow_flight_scans": "on"})
+        self.assertEqual(resp.status_code, 302)
+        with portal.app.app_context():
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
+            self.assertEqual(access.share_token, token)
+            self.assertEqual((access.allow_flight_scans, access.allow_media, access.allow_walkthrough), (True, False, False))
+        viewer = portal.app.test_client()
+        with viewer.session_transaction() as s:
+            s["_csrf"] = "t"
+        viewer.post(f"/share/{token}", data={"_csrf": "t", "code": "tabscode", "next_tab": "map"})
+        page = viewer.get(f"/share/{token}?tab=map")
+        self.assertEqual(page.status_code, 200)
+        self.assertNotIn(b">Media</a>", page.data)
+        self.assertIn(b"A project", page.data)
+        self.assertEqual(viewer.get(f"/share/{token}?tab=media").status_code, 302)
+        # No tabs ticked is refused.
+        admin.post("/admin/projects/access", data=base)
+        with portal.app.app_context():
+            self.assertTrue(portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one().allow_flight_scans)
+
     def test_viewer_tabs_default_to_flight_scans(self):
         client = portal.app.test_client()
         with portal.app.app_context():
@@ -440,7 +529,7 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertIn(f"/share/{token}", legacy.headers["Location"])
         challenge = client.get(legacy.headers["Location"])
         self.assertEqual(challenge.status_code, 200)
-        self.assertIn(b"4-letter code", challenge.data)
+        self.assertIn(b"Enter the access code", challenge.data)
         self.assertNotIn(b"B  B  B  B", challenge.data)
         csrf = re.search(rb'name="_csrf" value="([^"]+)"', challenge.data).group(1).decode()
         denied = client.post(f"/share/{token}?tab=media", data={"_csrf": csrf, "code": "ABCD", "next_tab": "media"})
@@ -456,7 +545,7 @@ class TenantIsolationTests(unittest.TestCase):
 
     def test_viewer_links_expire_and_can_be_revoked(self):
         with portal.app.app_context():
-            expired = portal.ProjectAccess(project="Expired project", code="OLD1", company_id=1,
+            expired = portal.ProjectAccess(project="Expired project", code="OLD1", company_id=self.company_a_id,
                 expires_at=portal.now_utc() - portal.timedelta(seconds=1))
             portal.db.session.add(expired); portal.db.session.commit()
         client = portal.app.test_client()
@@ -467,11 +556,11 @@ class TenantIsolationTests(unittest.TestCase):
         expiration = (portal.now_utc() + portal.timedelta(days=1)).date().isoformat()
         response = client.post("/admin/projects/access", data={
             "_csrf": csrf, "project": "A project", "expires_on": expiration,
-            "allow_media": "on",
+            "allow_media": "on", "access_keyword": "HARBORVIEW",
         })
         self.assertEqual(response.status_code, 302)
         with portal.app.app_context():
-            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=1).one()
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
             access_id, access_code = access.id, access.code
             self.assertEqual(access.expires_at.date().isoformat(), expiration)
             self.assertTrue(access.allow_media)
@@ -482,7 +571,8 @@ class TenantIsolationTests(unittest.TestCase):
         challenge = client.get(f"/share/{token}")
         self.assertEqual(challenge.status_code, 200)
         csrf = re.search(rb'name="_csrf" value="([^"]+)"', challenge.data).group(1).decode()
-        unlocked = client.post(f"/share/{token}", data={"_csrf": csrf, "code": access_code, "next_tab": "map"})
+        unlocked = client.post(f"/share/{token}", data={"_csrf": csrf,
+                                                        "code": "HARBORVIEW", "next_tab": "map"})
         self.assertEqual(unlocked.status_code, 302)
         media_redirect = client.get(unlocked.headers["Location"])
         self.assertEqual(media_redirect.status_code, 200)
@@ -496,13 +586,284 @@ class TenantIsolationTests(unittest.TestCase):
             self.assertIsNotNone(portal.db.session.get(portal.ProjectAccess, access_id).revoked_at)
         self.assertEqual(client.get(f"/project/{access_code}").status_code, 404)
 
+    def test_share_gate_offers_both_access_code_and_google(self):
+        # Every share gate shows the two ways in the admin kept: an access-code
+        # box (link + code) and "Continue with Google" for an allow-listed email.
+        with portal.app.app_context():
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).first()
+            if not access:
+                access = portal.ProjectAccess(project="A project", code="EML1", company_id=self.company_a_id)
+                portal.db.session.add(access)
+            access.allow_media = True
+            access.access_keyword = "HarborPass"
+            access.client_emails = "allowed@example.test"
+            access.access_mode = "code"
+            access.code_attempts = 0
+            access.revoked_at = None
+            access.expires_at = None
+            portal.db.session.commit()
+            token = access.share_token
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_csrf"] = "t"
+        # Google configured + an allow-list present => the gate shows BOTH options,
+        # and never the removed email/keyword fields.
+        with patch.object(portal, "google_oauth_enabled", return_value=True):
+            gate = client.get(f"/share/{token}")
+        self.assertEqual(gate.status_code, 200)
+        self.assertIn(b'name="code"', gate.data)
+        self.assertIn(b"Continue with Google", gate.data)
+        self.assertNotIn(b'name="email"', gate.data)
+        self.assertNotIn(b'name="keyword"', gate.data)
+        # A wrong code never opens the viewer; the correct code (case-insensitive) does.
+        self.assertEqual(client.post(f"/share/{token}", data={"_csrf": "t", "code": "nope"}).status_code, 200)
+        self.assertNotIn(b"PROJECT MEDIA", client.get(f"/share/{token}").data)
+        ok = client.post(f"/share/{token}", data={"_csrf": "t", "code": "harborpass", "next_tab": "map"})
+        self.assertEqual(ok.status_code, 302)
+        self.assertEqual(client.get(ok.headers["Location"]).status_code, 200)
+        # No allow-list => the Google button is hidden even when Google is configured.
+        with portal.app.app_context():
+            solo = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
+            solo.client_emails = ""
+            portal.db.session.commit()
+            token2 = solo.share_token
+        plain = portal.app.test_client()
+        with plain.session_transaction() as s:
+            s["_csrf"] = "t"
+        with patch.object(portal, "google_oauth_enabled", return_value=True):
+            body = plain.get(f"/share/{token2}").data
+        self.assertIn(b'name="code"', body)
+        self.assertNotIn(b"Continue with Google", body)
+
+    def test_team_email_at_the_share_gate_redirects_to_sign_in(self):
+        with portal.app.app_context():
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).first()
+            if not access:
+                access = portal.ProjectAccess(project="A project", code="EML1", company_id=self.company_a_id)
+                portal.db.session.add(access)
+            access.allow_media = True
+            access.access_keyword = "HarborPass"
+            access.client_emails = ""
+            access.code_attempts = 0
+            access.revoked_at = None
+            access.expires_at = None
+            portal.db.session.commit()
+            token = access.share_token
+        client = portal.app.test_client()
+        with client.session_transaction() as s:
+            s["_csrf"] = "t"
+        # The gate shows one consolidated "Project team sign in", not a separate top link.
+        gate = client.get(f"/share/{token}")
+        self.assertIn(b"Project team sign in", gate.data)
+        self.assertNotIn(b"access-login", gate.data)
+        # The email hint shows on the live /share gate (where the redirect works) but
+        # not on the bare "/" homepage (4-letter box, no email routing).
+        self.assertIn(b"access-team-hint", gate.data)
+        self.assertNotIn(b"access-team-hint", client.get("/").data)
+        # Typing an account email (not a client code) routes a team member to sign-in
+        # and never counts as a failed code attempt.
+        resp = client.post(f"/share/{token}", data={"_csrf": "t", "code": "tenant-a@example.test"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertIn("/login", resp.headers["Location"])
+        self.assertNotIn(b"PROJECT MEDIA", client.get(f"/share/{token}").data)
+        with portal.app.app_context():
+            self.assertEqual(portal.ProjectAccess.query.filter_by(share_token=token).one().code_attempts, 0)
+        # Even after the link locks on bad codes, an email still reaches sign-in.
+        with portal.app.app_context():
+            locked = portal.ProjectAccess.query.filter_by(share_token=token).one()
+            locked.code_attempts = 5
+            portal.db.session.commit()
+        after_lock = client.post(f"/share/{token}", data={"_csrf": "t", "code": "lead@company.test"})
+        self.assertEqual(after_lock.status_code, 302)
+        self.assertIn("/login", after_lock.headers["Location"])
+        # The locked gate has no code box, so the "enter your email above" hint is hidden.
+        self.assertNotIn(b"access-team-hint", client.get(f"/share/{token}").data)
+
+    def test_google_sign_in_grants_access_only_to_allow_listed_accounts(self):
+        with portal.app.app_context():
+            # Reuse the shared "A project" access row (unique per company) so the
+            # test is independent of which other test created it first.
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).first()
+            if not access:
+                access = portal.ProjectAccess(project="A project", code="GGL1", company_id=self.company_a_id)
+                portal.db.session.add(access)
+            access.allow_media = True
+            access.access_keyword = "HarborPass"
+            access.client_emails = "client@harborstreet.com"
+            access.revoked_at = None
+            access.expires_at = None
+            portal.db.session.commit()
+            token = access.share_token
+        # An allow-listed, verified Google account unlocks the viewer with no keyword or code.
+        client = portal.app.test_client()
+        with client.session_transaction() as s:
+            s["google_share_state"] = "st"; s["google_share_token"] = token; s["google_share_tab"] = "map"
+        with patch.object(portal, "google_oauth_enabled", return_value=True), \
+                patch.object(portal, "_google_verified_email", return_value="client@harborstreet.com"):
+            ok = client.get("/share/google/callback?state=st&code=abc")
+        self.assertEqual(ok.status_code, 302)
+        self.assertIn(f"/share/{token}", ok.headers["Location"])
+        self.assertEqual(client.get(f"/share/{token}?tab=map").status_code, 200)
+        # A Google account that is not on the allow-list is refused.
+        other = portal.app.test_client()
+        with other.session_transaction() as s:
+            s["google_share_state"] = "st2"; s["google_share_token"] = token
+        with patch.object(portal, "google_oauth_enabled", return_value=True), \
+                patch.object(portal, "_google_verified_email", return_value="stranger@gmail.com"):
+            denied = other.get("/share/google/callback?state=st2&code=abc")
+        self.assertEqual(denied.status_code, 302)
+        self.assertNotIn(b"PROJECT MEDIA", other.get(f"/share/{token}").data)
+        # A missing/forged state is rejected before any token exchange.
+        with patch.object(portal, "google_oauth_enabled", return_value=True):
+            self.assertEqual(portal.app.test_client().get("/share/google/callback?state=x&code=abc").status_code, 400)
+
+    def test_email_unsubscribe_opts_out_and_recurring_email_respects_it(self):
+        with portal.app.app_context():
+            token = portal._email_optout_token("client@harborstreet.com")
+        client = portal.app.test_client()
+        with client.session_transaction() as s:
+            s["_csrf"] = "t"
+        # GET shows a confirmation page and does NOT opt out yet (avoids scanner clicks).
+        self.assertEqual(client.get(f"/email/unsubscribe/{token}").status_code, 200)
+        with portal.app.app_context():
+            self.assertFalse(portal.email_opted_out("client@harborstreet.com"))
+        # POST records the opt-out; a tampered token is rejected.
+        self.assertEqual(client.post(f"/email/unsubscribe/{token}", data={"_csrf": "t"}).status_code, 200)
+        self.assertEqual(client.get("/email/unsubscribe/6465.bad").status_code, 404)
+        with portal.app.app_context():
+            self.assertTrue(portal.email_opted_out("client@harborstreet.com"))
+
+        sent = []
+
+        class FakeSMTP:
+            def __init__(self, *a, **k): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def starttls(self): pass
+            def login(self, *a): pass
+            def send_message(self, m): sent.append(m)
+
+        class FakeAccess:
+            project = "A project"
+            share_token = "tok-optout"
+
+        with portal.app.app_context(), \
+                patch.dict(portal.os.environ, {"SMTP_HOST": "smtp.example.test"}), \
+                patch.object(portal.smtplib, "SMTP", FakeSMTP):
+            portal.send_project_access_code_email(
+                FakeAccess(), ["client@harborstreet.com", "pm@harborstreet.com"], "WXYZ")
+        # The opted-out recipient is skipped; the other gets an unsubscribe option.
+        self.assertEqual([m["To"] for m in sent], ["pm@harborstreet.com"])
+        self.assertIn("Opt out here", sent[0].get_content())
+        self.assertTrue(sent[0]["List-Unsubscribe"])
+        # Account email also carries the footer + header, per recipient.
+        account_sent = []
+
+        class FakeSMTP2(FakeSMTP):
+            def send_message(self, m): account_sent.append(m)
+
+        with portal.app.app_context(), \
+                patch.dict(portal.os.environ, {"SMTP_HOST": "smtp.example.test"}), \
+                patch.object(portal.smtplib, "SMTP", FakeSMTP2):
+            self.assertTrue(portal.send_account_email("new@example.test", "Verify", "Confirm your email."))
+        self.assertIn("Opt out here", account_sent[0].get_content())
+        self.assertTrue(account_sent[0]["List-Unsubscribe"])
+
+    def test_sharing_emails_new_clients_an_invite_with_link_and_code(self):
+        sent = []
+
+        class FakeSMTP:
+            def __init__(self, *a, **k): pass
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def starttls(self): pass
+            def login(self, *a): pass
+            def send_message(self, m): sent.append(m)
+
+        client = portal.app.test_client()
+        with client.session_transaction() as s:
+            s["_user_id"] = str(self.user_a_id); s["_fresh"] = True; s["_csrf"] = "t"
+        with patch.dict(portal.os.environ, {"SMTP_HOST": "smtp.example.test"}), \
+                patch.object(portal.smtplib, "SMTP", FakeSMTP):
+            resp = client.post("/admin/projects/access", data={"_csrf": "t", "project": "A project",
+                "access_keyword": "HarborKey", "client_emails": "brandnew@example.test", "allow_media": "on"})
+        self.assertEqual(resp.status_code, 302)
+        self.assertEqual([m["To"] for m in sent], ["brandnew@example.test"])
+        body = sent[0].get_content()
+        self.assertIn("HarborKey", body)
+        self.assertIn("/share/", body)
+        # Re-saving with the same allow-list does not re-invite the existing client.
+        sent.clear()
+        with patch.dict(portal.os.environ, {"SMTP_HOST": "smtp.example.test"}), \
+                patch.object(portal.smtplib, "SMTP", FakeSMTP):
+            client.post("/admin/projects/access", data={"_csrf": "t", "project": "A project",
+                "access_keyword": "HarborKey2", "client_emails": "brandnew@example.test", "allow_media": "on"})
+        self.assertEqual(sent, [])
+
+    def test_link_code_share_grants_with_code_and_locks_the_link_after_five_tries(self):
+        admin = portal.app.test_client()
+        with admin.session_transaction() as s:
+            s["_user_id"] = str(self.user_a_id); s["_fresh"] = True; s["_csrf"] = "t"
+        resp = admin.post("/admin/projects/access", data={"_csrf": "t", "project": "A project",
+            "access_mode": "code", "access_keyword": "OpenSesame", "allow_media": "on"})
+        self.assertEqual(resp.status_code, 302)
+        with portal.app.app_context():
+            access = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
+            token = access.share_token
+            self.assertEqual(access.access_mode, "code")
+            self.assertIsNotNone(access.expires_at)  # link+code shares default to an expiry
+
+        v = portal.app.test_client()
+        with v.session_transaction() as s:
+            s["_csrf"] = "t"
+        gate = v.get(f"/share/{token}")
+        self.assertEqual(gate.status_code, 200)
+        self.assertIn(b'name="code"', gate.data)
+        self.assertNotIn(b'name="email"', gate.data)
+        # Five wrong codes lock the whole link.
+        for _ in range(5):
+            self.assertEqual(v.post(f"/share/{token}", data={"_csrf": "t", "code": "nope"}).status_code, 200)
+        # Even the correct code is now refused, and the viewer never renders.
+        self.assertEqual(v.post(f"/share/{token}", data={"_csrf": "t", "code": "OpenSesame"}).status_code, 200)
+        self.assertNotIn(b"PROJECT MEDIA", v.get(f"/share/{token}").data)
+        with portal.app.app_context():
+            self.assertGreaterEqual(portal.ProjectAccess.query.filter_by(share_token=token).one().code_attempts, 5)
+        # Re-saving reissues a fresh link and resets the counter; the code then works (case-insensitive).
+        admin.post("/admin/projects/access", data={"_csrf": "t", "project": "A project",
+            "access_mode": "code", "access_keyword": "OpenSesame", "allow_media": "on"})
+        with portal.app.app_context():
+            fresh = portal.ProjectAccess.query.filter_by(project="A project", company_id=self.company_a_id).one()
+            token2 = fresh.share_token
+            self.assertEqual(fresh.code_attempts, 0)
+        v2 = portal.app.test_client()
+        with v2.session_transaction() as s:
+            s["_csrf"] = "t"
+        ok = v2.post(f"/share/{token2}", data={"_csrf": "t", "code": "opensesame", "next_tab": "map"})
+        self.assertEqual(ok.status_code, 302)
+        self.assertEqual(v2.get(f"/share/{token2}?tab=map").status_code, 200)
+
+    def test_project_assigned_employee_can_manage_shares_only_for_their_projects(self):
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_user_id"] = str(self.employee_id); state["_fresh"] = True; state["_csrf"] = "t"
+        granted = client.post("/admin/projects/access", data={
+            "_csrf": "t", "project": "A project", "access_keyword": "TeamKey1", "allow_media": "on"})
+        self.assertEqual(granted.status_code, 302)
+        with portal.app.app_context():
+            self.assertEqual(portal.ProjectAccess.query.filter_by(
+                project="A project", company_id=self.company_a_id).one().access_keyword, "TeamKey1")
+        # The employee is not assigned to "Unassigned project", so it is refused.
+        denied = client.post("/admin/projects/access", data={
+            "_csrf": "t", "project": "Unassigned project", "access_keyword": "NopeKey1", "allow_media": "on"})
+        self.assertEqual(denied.status_code, 403)
+
     def test_employee_is_limited_to_assigned_projects(self):
         client = portal.app.test_client()
         with client.session_transaction() as state:
             state["_user_id"] = str(self.employee_id); state["_fresh"] = True
         response = client.get("/api/flights")
         self.assertEqual([row["title"] for row in response.get_json()["flights"]], ["Tenant A flight"])
-        self.assertEqual(client.get("/flight/3").status_code, 404)
+        self.assertEqual(client.get(f"/flight/{self.flight_ids['A-SECRET']}").status_code, 404)
         dashboard = client.get("/dashboard")
         self.assertIn(b"Upload media", dashboard.data)
         upload_page = client.get("/admin/upload")
@@ -555,9 +916,9 @@ class TenantIsolationTests(unittest.TestCase):
 
     def test_public_authorized_r2_flight_gets_only_short_lived_signed_url(self):
         with portal.app.app_context():
-            flight = portal.Flight(company_id=2, flight_id="B-R2-FLIGHT", date=date(2026, 10, 19),
+            flight = portal.Flight(company_id=self.company_b_id, flight_id="B-R2-FLIGHT", date=date(2026, 10, 19),
                                    direction="W-E", title="Private cloud flight",
-                                   filename="r2__companies/2/cloud.mp4", original_filename="cloud.mp4",
+                                   filename=f"r2__companies/{self.company_b_id}/cloud.mp4", original_filename="cloud.mp4",
                                    uploaded_by=self.user_b_id, project="B project")
             portal.db.session.add(flight); portal.db.session.commit()
         client = portal.app.test_client()
@@ -569,10 +930,10 @@ class TenantIsolationTests(unittest.TestCase):
                 return "https://private.example/signed-object"
         fake = FakeStorage()
         with patch.object(portal, "R2Storage", return_value=fake):
-            response = client.get("/files/r2__companies/2/cloud.mp4")
+            response = client.get(f"/files/r2__companies/{self.company_b_id}/cloud.mp4")
         self.assertEqual(response.status_code, 302)
         self.assertEqual(response.headers["Location"], "https://private.example/signed-object")
-        self.assertEqual(fake.args[0], "companies/2/cloud.mp4")
+        self.assertEqual(fake.args[0], f"companies/{self.company_b_id}/cloud.mp4")
         self.assertEqual(fake.args[1], "cloud.mp4")
         self.assertEqual(fake.args[4], 300)
 
@@ -581,27 +942,27 @@ class TenantIsolationTests(unittest.TestCase):
         with client.session_transaction() as state:
             state["viewer_code"] = "BBBB"
         with patch.object(portal, "R2Storage") as storage:
-            response = client.get("/files/r2__companies/1/not-shared.mp4")
+            response = client.get(f"/files/r2__companies/{self.company_a_id}/not-shared.mp4")
         self.assertEqual(response.status_code, 403)
         storage.assert_not_called()
 
     def test_workspace_storage_usage_includes_site_and_photo_references(self):
         with portal.app.app_context():
-            before, projects_before = portal.aggregate_company_storage([1, 2])
+            before, projects_before = portal.aggregate_company_storage([self.company_a_id, self.company_b_id])
             portal.db.session.add_all([
-                portal.ProjectSiteMap(company_id=1, project="A project", filename="site-map.png",
+                portal.ProjectSiteMap(company_id=self.company_a_id, project="A project", filename="site-map.png",
                                       original_filename="site-map.png", file_size=75),
-                portal.ProjectPhotoReference(company_id=1, project="A project", filename="photo-ref.png",
+                portal.ProjectPhotoReference(company_id=self.company_a_id, project="A project", filename="photo-ref.png",
                                              original_filename="photo-ref.png", file_size=25),
             ])
             portal.db.session.commit()
-            self.assertEqual(portal.company_storage_bytes(1), before[1] + 100)
-            totals, by_project = portal.aggregate_company_storage([1, 2])
-            self.assertEqual(totals[1], before[1] + 100)
-            self.assertEqual(by_project[1]["A project"], projects_before[1].get("A project", 0) + 100)
-            self.assertEqual(totals[2], before[2])
-            portal.ProjectSiteMap.query.filter_by(company_id=1, project="A project", filename="site-map.png").delete()
-            portal.ProjectPhotoReference.query.filter_by(company_id=1, project="A project", filename="photo-ref.png").delete()
+            self.assertEqual(portal.company_storage_bytes(self.company_a_id), before[self.company_a_id] + 100)
+            totals, by_project = portal.aggregate_company_storage([self.company_a_id, self.company_b_id])
+            self.assertEqual(totals[self.company_a_id], before[self.company_a_id] + 100)
+            self.assertEqual(by_project[self.company_a_id]["A project"], projects_before[self.company_a_id].get("A project", 0) + 100)
+            self.assertEqual(totals[self.company_b_id], before[self.company_b_id])
+            portal.ProjectSiteMap.query.filter_by(company_id=self.company_a_id, project="A project", filename="site-map.png").delete()
+            portal.ProjectPhotoReference.query.filter_by(company_id=self.company_a_id, project="A project", filename="photo-ref.png").delete()
             portal.db.session.commit()
 
     def test_clients_can_view_site_map_pinned_photos_and_download_project_media(self):
@@ -609,22 +970,22 @@ class TenantIsolationTests(unittest.TestCase):
         code = "PHTX"
         with portal.app.app_context():
             portal.db.session.add_all([
-                portal.ProjectPhotoAnnotation(company_id=1, project=project,
+                portal.ProjectPhotoAnnotation(company_id=self.company_a_id, project=project,
                     data=json.dumps({"areas": [], "pins": [{"id": pin_id, "x": 315, "y": 220,
                         "label": "North facade", "area": "Building A"}]})),
-                portal.ProjectSiteMap(company_id=1, project=project, filename="pinned-site-reference.png",
+                portal.ProjectSiteMap(company_id=self.company_a_id, project=project, filename="pinned-site-reference.png",
                     original_filename="site-reference.png", file_size=0),
-                portal.ProjectSiteSetup(company_id=1, project=project, module="image",
+                portal.ProjectSiteSetup(company_id=self.company_a_id, project=project, module="image",
                     center_lat=40.2744, center_lng=-76.8871, zoom=16),
-                portal.ProjectAccess(company_id=1, project=project, code=code, allow_media=True),
+                portal.ProjectAccess(company_id=self.company_a_id, project=project, code=code, allow_media=True),
             ])
             portal.db.session.commit()
-            token = portal.ProjectAccess.query.filter_by(company_id=1, project=project).one().share_token
+            token = portal.ProjectAccess.query.filter_by(company_id=self.company_a_id, project=project).one().share_token
 
         client = portal.app.test_client()
         with client.session_transaction() as state:
             state["_user_id"] = str(self.user_a_id); state["_fresh"] = True
-        capture_page = client.get(f"/admin/upload?map_project={project}")
+        capture_page = client.get(f"/admin/upload?map_project={project}", follow_redirects=True)
         csrf = re.search(rb'name="_csrf" value="([^\"]+)"', capture_page.data).group(1).decode()
         uploads = MultiDict([
             ("_csrf", csrf), ("project", project), ("pin_id", pin_id),
@@ -646,9 +1007,9 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(uploaded.status_code, 200, uploaded.get_data(as_text=True))
         self.assertEqual(len(uploaded.get_json()["photos"]), 2)
         with portal.app.app_context():
-            photos = portal.ProjectPinnedPhoto.query.filter_by(company_id=1, project=project).all()
+            photos = portal.ProjectPinnedPhoto.query.filter_by(company_id=self.company_a_id, project=project).all()
             self.assertEqual({photo.pin_id for photo in photos}, {pin_id})
-            self.assertEqual(portal.company_storage_bytes(1), 18)
+            self.assertEqual(portal.company_storage_bytes(self.company_a_id), 18)
 
         viewer = portal.app.test_client()
         challenge = viewer.get(f"/share/{token}?tab=map")
@@ -661,12 +1022,10 @@ class TenantIsolationTests(unittest.TestCase):
         if page.status_code == 302:
             page = viewer.get(page.headers["Location"])
         self.assertEqual(page.status_code, 200)
-        self.assertIn(b"Map", page.data)
-        self.assertIn(b"Photos", page.data)
-        photo_page = viewer.get(f"/share/{token}?tab=photos")
-        self.assertEqual(photo_page.status_code, 200)
-        self.assertIn(b"North facade", photo_page.data)
-        self.assertIn(b"/files/pinned-photo-one.jpg", photo_page.data)
+        self.assertIn(b"Flight Scans", page.data)
+        # Pinned site photos now render as map pins (the separate Photos tab was retired).
+        self.assertIn(b"North facade", page.data)
+        self.assertIn(b"/files/pinned-photo-one.jpg", page.data)
         self.assertEqual(viewer.get(f"/share/{token}?tab=map").status_code, 200)
         photo_file = viewer.get("/files/pinned-photo-one.jpg")
         self.assertEqual(photo_file.status_code, 200)
@@ -680,7 +1039,7 @@ class TenantIsolationTests(unittest.TestCase):
         with portal.app.app_context():
             for model in (portal.ProjectPinnedPhoto, portal.ProjectPhotoAnnotation,
                           portal.ProjectSiteMap, portal.ProjectSiteSetup, portal.ProjectAccess):
-                model.query.filter_by(project=project, company_id=1).delete(synchronize_session=False)
+                model.query.filter_by(project=project, company_id=self.company_a_id).delete(synchronize_session=False)
             portal.db.session.commit()
         for path in photo_paths:
             path.unlink(missing_ok=True)
@@ -732,16 +1091,14 @@ class TenantIsolationTests(unittest.TestCase):
             code, company_id = access.code, company.id
 
         visitor = portal.app.test_client()
-        landing = visitor.get("/")
+        landing = visitor.get("/login")
         visitor_csrf = re.search(rb'name="_csrf" value="([^\"]+)"', landing.data).group(1).decode()
         unlocked = visitor.post("/", data={"_csrf": visitor_csrf, "code": code})
         self.assertEqual(unlocked.status_code, 302)
         viewer_page = visitor.get(unlocked.headers["Location"])
         self.assertEqual(viewer_page.status_code, 200)
-        self.assertIn(b"Drone footage", viewer_page.data)
+        self.assertIn(b"Flight Scans", viewer_page.data)
         self.assertNotIn(b"Documents", viewer_page.data)
-        self.assertIn(b"Map", viewer_page.data)
-        self.assertIn(b"Photos", viewer_page.data)
 
         with portal.app.app_context():
             portal.db.session.add(portal.ProjectFile(company_id=company_id,
@@ -767,7 +1124,7 @@ class TenantIsolationTests(unittest.TestCase):
             user = portal.db.session.get(portal.User, self.user_a_id)
             user.platform_owner = True
             portal.db.session.add(portal.ProjectFile(
-                company_id=1, date=date(2026, 10, 19), name="Near quota plan", filename="quota-plan.pdf",
+                company_id=self.company_a_id, date=date(2026, 10, 19), name="Near quota plan", filename="quota-plan.pdf",
                 original_filename="quota-plan.pdf", uploaded_by=self.user_a_id, project="A project", file_size=900))
             portal.db.session.commit()
         client = portal.app.test_client()
@@ -1005,6 +1362,479 @@ class TenantIsolationTests(unittest.TestCase):
             portal.db.session.get(portal.User, self.user_a_id).platform_owner = False
             portal.db.session.commit()
 
+    def test_app_root_sends_visitors_to_the_marketing_homepage(self):
+        response = portal.app.test_client().get("/")
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(response.headers["Location"].rstrip("/"), portal.app.config["MARKETING_SITE_URL"].rstrip("/"))
+        terms = portal.app.test_client().get("/legal/terms").get_data(as_text=True)
+        self.assertIn(f'class="legal-brand" href="{portal.app.config["MARKETING_SITE_URL"]}/"', terms)
+
+    def test_uploads_must_match_their_file_type(self):
+        ok = portal.upload_signature_ok
+        self.assertTrue(ok("pdf", b"%PDF-1.7 ..."))
+        self.assertTrue(ok("mp4", b"\x00\x00\x00\x18ftypmp42"))
+        self.assertTrue(ok("jpg", b"\xff\xd8\xff\xe0JFIF"))
+        self.assertTrue(ok("docx", b"PK\x03\x04rest"))
+        self.assertTrue(ok("csv", b"date,flight\n2025-10-24,F-031\n"))
+        self.assertTrue(ok("txt", "\ufeffSite notes".encode("utf-16")))
+        # Disguised or suspicious files are blocked.
+        self.assertFalse(ok("pdf", b"MZ\x90\x00 windows executable"))
+        self.assertFalse(ok("jpg", b"<html><script>alert(1)</script>"))
+        self.assertFalse(ok("mp4", b"#!/bin/sh\nrm -rf /"))
+        self.assertFalse(ok("txt", b"notes <script>alert(1)</script>"))
+        self.assertFalse(ok("csv", b"a,b\n<svg onload=alert(1)>"))
+        self.assertFalse(ok("txt", b"\x7fELF\x02\x01\x01\x00"))
+        self.assertFalse(ok("exe", b"MZ"))
+        with self.assertRaisesRegex(ValueError, "does not match its .pdf type"):
+            with portal.app.test_request_context():
+                portal.save_upload(FileStorage(stream=BytesIO(b"<html>fake</html>"), filename="report.pdf"))
+
+    def test_security_headers_and_clean_project_names(self):
+        response = portal.app.test_client().get("/login")
+        self.assertEqual(response.headers["X-Content-Type-Options"], "nosniff")
+        self.assertEqual(response.headers["X-Frame-Options"], "DENY")
+        self.assertIn("frame-ancestors 'none'", response.headers["Content-Security-Policy"])
+        self.assertEqual(portal.clean_line("Site A\r\nBcc: x@evil.test\x00", 160), "Site A Bcc: x@evil.test")
+        self.assertEqual(portal.clean_line("  Tower  Two  ", 160), "Tower  Two")
+
+    def test_annual_billing_is_hidden_and_rejected_until_enabled(self):
+        client = portal.app.test_client()
+        with patch.dict(os.environ, {"ANNUAL_BILLING_ENABLED": ""}):
+            page = client.get("/register?plan=basic")
+            self.assertNotIn(b'value="annual"', page.data)
+            self.assertIn(b'value="monthly"', page.data)
+            token = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
+            with portal.app.app_context():
+                plan_id = portal.SubscriptionPlan.query.filter_by(name="Basic").first().id
+            forced = client.post("/register", data={
+                "_csrf": token, "company_name": "Annual Co", "email": "annual-hidden@example.test",
+                "password": "test-password-123", "confirm_password": "test-password-123",
+                "plan_id": str(plan_id), "billing_interval": "annual", "accept_policies": "yes"})
+            self.assertEqual(forced.status_code, 400)
+            self.assertIn(b"Annual billing isn&#39;t available right now", forced.data)
+            with portal.app.app_context():
+                self.assertIsNone(portal.User.query.filter_by(email="annual-hidden@example.test").first())
+        with patch.dict(os.environ, {"ANNUAL_BILLING_ENABLED": "1"}):
+            self.assertIn(b'value="annual"', client.get("/register?plan=basic").data)
+
+    def test_signup_code_verifies_on_the_same_screen_and_goes_to_checkout(self):
+        client = portal.app.test_client()
+        page = client.get("/register?plan=basic")
+        csrf = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
+        with portal.app.app_context():
+            plan_id = portal.SubscriptionPlan.query.filter_by(name="Basic").first().id
+        data = {"_csrf": csrf, "company_name": "Code Co", "email": "code@example.test",
+                "password": "test-password-123", "confirm_password": "test-password-123",
+                "plan_id": str(plan_id), "billing_interval": "monthly", "accept_policies": "yes"}
+        with patch.object(portal, "send_account_email", return_value=True) as send_mail:
+            response = client.post("/register", data=data)
+        self.assertEqual(response.status_code, 201)
+        self.assertIn(b'name="code"', response.data)
+        body = send_mail.call_args.args[2]
+        code = re.search(r"code is: (\d{6})", body).group(1)
+        self.assertIn("/verify-email/", body)
+        wrong = "000000" if code != "000000" else "111111"
+        bad = client.post("/verify-code", data={"_csrf": csrf, "code": wrong, "email": "code@example.test"})
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn(b"incorrect", bad.data)
+        ok = client.post("/verify-code", data={"_csrf": csrf, "code": code, "email": "code@example.test"})
+        self.assertEqual(ok.status_code, 302)
+        self.assertIn("/account/checkout/", ok.headers["Location"])
+        with portal.app.app_context():
+            user = portal.User.query.filter_by(email="code@example.test").one()
+            self.assertTrue(user.email_verified)
+            self.assertFalse(user.active)
+            membership = portal.CompanyMembership.query.filter_by(user_id=user.id).one()
+            self.assertEqual(membership.status, "verified_pending_billing")
+        # The code works once; another browser without the sign-up session can't use it.
+        other = portal.app.test_client()
+        with other.session_transaction() as state:
+            state["_csrf"] = "t"
+        self.assertEqual(other.post("/verify-code", data={"_csrf": "t", "code": code}).status_code, 400)
+
+    def test_signup_code_screen_goes_straight_to_stripe_with_renewal_consent(self):
+        client = portal.app.test_client()
+        page = client.get("/register?plan=basic")
+        csrf = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
+        with portal.app.app_context():
+            plan = portal.SubscriptionPlan.query.filter_by(name="Basic").first()
+            plan_id, old_price = plan.id, plan.stripe_monthly_price_id
+            plan.stripe_monthly_price_id = "price_live_signup_fixture"; portal.db.session.commit()
+        self.addCleanup(self._restore_monthly_price, plan_id, old_price)
+        data = {"_csrf": csrf, "company_name": "Fast Co", "email": "fast@example.test",
+                "password": "test-password-123", "confirm_password": "test-password-123",
+                "plan_id": str(plan_id), "billing_interval": "monthly", "accept_policies": "yes"}
+        stripe_response = MagicMock()
+        stripe_response.__enter__.return_value.read.return_value = json.dumps(
+            {"url": "https://checkout.stripe.test/signup-fixture"}).encode()
+        with patch.dict(portal.app.config, {"APP_ENV": "production", "PUBLIC_APP_URL": "https://platform.example.test"}), \
+                patch.dict(portal.os.environ, {"STRIPE_SECRET_KEY": "sk_live_local-fixture"}), \
+                patch.object(portal, "send_account_email", return_value=True) as send_mail, \
+                patch.object(portal, "urlopen", return_value=stripe_response) as stripe_api:
+            screen = client.post("/register", data=data)
+            self.assertIn(b'name="accept_billing_terms"', screen.data)
+            self.assertIn(b"Automatic renewal:", screen.data)
+            code = re.search(r"code is: (\d{6})", send_mail.call_args.args[2]).group(1)
+            step = client.post("/verify-code", data={"_csrf": csrf, "code": code, "accept_billing_terms": "yes"})
+            self.assertEqual(step.status_code, 307)
+            paid = client.post(step.headers["Location"], data={"_csrf": csrf, "code": code, "accept_billing_terms": "yes"})
+        self.assertEqual(paid.status_code, 303)
+        self.assertEqual(paid.location, "https://checkout.stripe.test/signup-fixture")
+        self.assertTrue(stripe_api.called)
+        with portal.app.app_context():
+            user = portal.User.query.filter_by(email="fast@example.test").one()
+            self.assertTrue(user.email_verified)
+            self.assertFalse(user.active)
+            consent = portal.AuditLog.query.filter_by(user_id=user.id, action="billing_terms_accepted").one()
+            self.assertTrue(json.loads(consent.detail)["automatic_renewal"])
+
+    def _restore_monthly_price(self, plan_id, price):
+        with portal.app.app_context():
+            portal.db.session.get(portal.SubscriptionPlan, plan_id).stripe_monthly_price_id = price
+            portal.db.session.commit()
+
+    def test_unpaid_account_checkout_page_loads_styles_without_signing_out(self):
+        with portal.app.app_context():
+            plan = portal.SubscriptionPlan.query.filter_by(name="Basic").first()
+            company = portal.Company(name="Unpaid Co", status="pending", storage_limit_bytes=plan.storage_limit_bytes)
+            user = portal.User(username="unpaid@example.test", email="unpaid@example.test", email_verified=True,
+                               name="Unpaid", active=False)
+            user.set_password("test-password-123")
+            portal.db.session.add_all([company, user]); portal.db.session.flush()
+            portal.db.session.add(portal.CompanyMembership(company_id=company.id, user_id=user.id,
+                                                           role="company_admin", status="verified_pending_billing"))
+            subscription = portal.CompanySubscription(company_id=company.id, plan_id=plan.id, status="pending",
+                                                      billing_interval="monthly")
+            portal.db.session.add(subscription); portal.db.session.commit()
+            subscription_id = subscription.id
+        client = portal.app.test_client()
+        page = client.get("/login")
+        csrf = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
+        signed_in = client.post("/login", data={"_csrf": csrf, "username": "unpaid@example.test",
+                                                 "password": "test-password-123"})
+        self.assertIn(f"/account/checkout/{subscription_id}", signed_in.headers["Location"])
+        review = client.get(f"/account/checkout/{subscription_id}")
+        self.assertEqual(review.status_code, 200)
+        styles = re.findall(rb'href="(/static/[^"?]+\.css)', review.data)
+        self.assertTrue(styles)
+        for path in styles:
+            self.assertEqual(client.get(path.decode()).status_code, 200, path)
+        self.assertEqual(client.get("/legal/terms").status_code, 200)
+        # Still signed in: the checkout page opens again instead of the login page.
+        self.assertEqual(client.get(f"/account/checkout/{subscription_id}").status_code, 200)
+        # Everything else in the workspace stays closed until payment.
+        self.assertEqual(client.get("/dashboard").status_code, 302)
+
+    def test_public_live_demo_opens_without_a_code_and_stays_read_only(self):
+        import tempfile
+        client = portal.app.test_client()
+        missing = client.get("/demo")
+        self.assertEqual(missing.status_code, 302)
+        self.assertIn("/login", missing.headers["Location"])
+        self.addCleanup(self._cleanup_demo_files)
+        with tempfile.TemporaryDirectory() as assets:
+            Path(assets, "demo-site.jpg").write_bytes(b"\xff\xd8\xff\xe0 demo image")
+            for stem in ("north", "westeast", "overhead"):
+                for number in (1, 2, 3):
+                    Path(assets, f"demo-{stem}-{number}.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42 demo")
+            runner = portal.app.test_cli_runner()
+            first = runner.invoke(args=["seed-public-demo", "--source", assets])
+            self.assertEqual(first.exit_code, 0, first.output)
+            again = runner.invoke(args=["seed-public-demo", "--source", assets])
+            self.assertIn("already exists", again.output)
+            rebuilt = runner.invoke(args=["seed-public-demo", "--source", assets, "--reset"])
+            self.assertEqual(rebuilt.exit_code, 0, rebuilt.output)
+        with portal.app.app_context():
+            company = portal.Company.query.filter_by(name=portal.PUBLIC_DEMO_COMPANY).one()
+            self.assertTrue(company.is_demo)
+            self.assertEqual(portal.Flight.query.filter_by(company_id=company.id).count(), 9)
+            self.assertEqual(portal.ProjectFlightPath.query.filter_by(company_id=company.id).count(), 9)
+            self.assertEqual(portal.ProjectUtilityLine.query.filter_by(company_id=company.id).count(),
+                             len(portal.PUBLIC_DEMO_UTILITIES))
+            self.assertEqual(portal.ProjectAccess.query.filter_by(company_id=company.id).count(), 1)
+            other_token = portal.ProjectAccess.query.filter_by(code="BBBB").one().share_token
+        opened = client.get("/demo")
+        self.assertEqual(opened.status_code, 302)
+        self.assertIn("/share/", opened.headers["Location"])
+        self.assertIn("date=2026-11-20", opened.headers["Location"])
+        page = client.get(opened.headers["Location"])
+        self.assertEqual(page.status_code, 200)
+        self.assertIn(b"Live demo", page.data)
+        self.assertIn(b"/demo", page.data)                 # share box hands out the demo link
+        self.assertNotIn(b'id="share-code"', page.data)    # never the project's access code
+        # The demo grants nothing else: no workspace pages and no other company's share.
+        self.assertEqual(client.get("/dashboard").status_code, 302)
+        other = client.get(f"/share/{other_token}?tab=map")
+        self.assertEqual(other.status_code, 200)
+        self.assertIn(b'name="code"', other.data)
+
+    def _seed_demo(self, assets, *extra):
+        Path(assets, "demo-site.jpg").write_bytes(b"\xff\xd8\xff\xe0 demo image")
+        for stem in ("north", "westeast", "overhead"):
+            for number in (1, 2, 3):
+                Path(assets, f"demo-{stem}-{number}.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42 demo")
+        return portal.app.test_cli_runner().invoke(args=["seed-public-demo", "--source", assets, *extra])
+
+    def _cleanup_demo_files(self):
+        """Remove the live demo completely (rows, files, account) so tests stay independent."""
+        with portal.app.app_context():
+            for company in portal.Company.query.filter_by(name=portal.PUBLIC_DEMO_COMPANY).all():
+                for model in (portal.ProjectFlightPath, portal.Flight, portal.ProjectSiteMap, portal.ProjectUtilityLine,
+                              portal.ProjectSiteSetup, portal.ProjectAccess, portal.CompanySubscription,
+                              portal.CompanyMembership):
+                    for row in model.query.filter_by(company_id=company.id).all():
+                        if getattr(row, "filename", None):
+                            portal.delete_stored_file(row.filename)
+                        portal.db.session.delete(row)
+                portal.db.session.flush()
+                portal.db.session.delete(company)
+            portal.User.query.filter_by(username=portal.PUBLIC_DEMO_OWNER_EMAIL).delete()
+            portal.db.session.commit()
+
+    def test_live_demo_videos_load_for_signed_in_visitors_too(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as assets:
+            self.assertEqual(self._seed_demo(assets).exit_code, 0)
+        self.addCleanup(self._cleanup_demo_files)
+        with portal.app.app_context():
+            company = portal.public_demo_company()
+            demo_file = portal.Flight.query.filter_by(company_id=company.id).first().filename
+            site_file = portal.ProjectSiteMap.query.filter_by(company_id=company.id).first().filename
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_user_id"] = str(self.user_a_id); state["_fresh"] = True
+        self.assertEqual(client.get(f"/files/{demo_file}").status_code, 404)  # not theirs, no share open
+        page = client.get(client.get("/demo").headers["Location"])
+        self.assertIn(b"Live demo", page.data)
+        resp = client.get(f"/files/{demo_file}")
+        self.assertEqual(resp.status_code, 200, resp.data[:300])
+        self.assertEqual(client.get(f"/files/{site_file}").status_code, 200)
+
+    def test_live_demo_asks_before_closing_another_open_share(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as assets:
+            self.assertEqual(self._seed_demo(assets).exit_code, 0)
+        self.addCleanup(self._cleanup_demo_files)
+        with portal.app.app_context():
+            other = portal.ProjectAccess.query.filter_by(code="BBBB").one()
+            previous = other.allow_flight_scans
+            other.allow_flight_scans = True; portal.db.session.commit()
+            token = other.share_token
+        self.addCleanup(self._set_bbbb_flight_scans, previous)
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["viewer_code"] = "BBBB"; state["viewer_token"] = token; state["_csrf"] = "t"
+        ask = client.get("/demo")
+        self.assertEqual(ask.status_code, 200)
+        self.assertIn(b"Open the live demo?", ask.data)
+        with client.session_transaction() as state:
+            self.assertEqual(state["viewer_token"], token)        # nothing changed yet
+        self.assertEqual(client.post("/demo", data={}).status_code, 400)  # no CSRF token, no switch
+        switched = client.post("/demo", data={"_csrf": "t"})
+        self.assertEqual(switched.status_code, 302)
+        with client.session_transaction() as state:
+            self.assertNotEqual(state["viewer_token"], token)
+
+    def test_failed_live_demo_refresh_keeps_the_current_demo(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as assets:
+            self.assertEqual(self._seed_demo(assets).exit_code, 0)
+            self.addCleanup(self._cleanup_demo_files)
+            with portal.app.app_context():
+                company = portal.public_demo_company()
+                before = sorted(f.filename for f in portal.Flight.query.filter_by(company_id=company.id))
+                token = portal.public_demo_access().share_token
+            uploads_before = set(portal.UPLOAD_DIR.iterdir())
+            with patch.object(portal, "_store_public_demo_file",
+                              side_effect=[("demo-x.jpg", 1, "a"), ("demo-y.mp4", 1, "b"), OSError("upload failed")]), \
+                    patch.object(portal, "delete_stored_file") as removed:
+                failed = portal.app.test_cli_runner().invoke(
+                    args=["seed-public-demo", "--source", assets, "--reset"])
+            self.assertNotEqual(failed.exit_code, 0)
+            self.assertEqual(sorted(c.args[0] for c in removed.call_args_list), ["demo-x.jpg", "demo-y.mp4"])
+        with portal.app.app_context():
+            company = portal.public_demo_company()
+            self.assertEqual(sorted(f.filename for f in portal.Flight.query.filter_by(company_id=company.id)), before)
+            self.assertEqual(portal.public_demo_access().share_token, token)
+        self.assertEqual(set(portal.UPLOAD_DIR.iterdir()), uploads_before)
+        self.assertEqual(portal.app.test_client().get("/demo").status_code, 302)
+
+    def _set_bbbb_flight_scans(self, value):
+        with portal.app.app_context():
+            portal.ProjectAccess.query.filter_by(code="BBBB").one().allow_flight_scans = value
+            portal.db.session.commit()
+
+    def test_live_demo_name_is_reserved_for_owner_demo_workspaces(self):
+        with portal.app.app_context():
+            owner = portal.User(username="reserved-name-owner", name="Owner", platform_owner=True,
+                                active=True, email_verified=True)
+            owner.set_password("test-password-123")
+            portal.db.session.add(owner); portal.db.session.commit()
+            owner_id = owner.id
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_user_id"] = str(owner_id); state["_fresh"] = True; state["_csrf"] = "t"
+        client.post("/owner/demo-workspace/create", data={"_csrf": "t", "company_name": portal.PUBLIC_DEMO_COMPANY,
+                    "project_name": "Prospect", "admin_email": "prospect@example.test"})
+        with portal.app.app_context():
+            self.assertEqual(portal.Company.query.filter_by(name=portal.PUBLIC_DEMO_COMPANY).count(), 0)
+        # Control: the same owner can create a demo workspace under any other name.
+        client.post("/owner/demo-workspace/create", data={"_csrf": "t", "company_name": "Prospect Builders",
+                    "project_name": "Prospect", "admin_email": "prospect@example.test"})
+        with portal.app.app_context():
+            self.assertEqual(portal.Company.query.filter_by(name="Prospect Builders").count(), 1)
+
+    def test_public_demo_seed_never_takes_over_a_real_company(self):
+        self._cleanup_demo_files()
+        with portal.app.app_context():
+            portal.db.session.add(portal.Company(name=portal.PUBLIC_DEMO_COMPANY, status="active", is_demo=False))
+            portal.db.session.commit()
+        result = portal.app.test_cli_runner().invoke(args=["seed-public-demo", "--source", "/nonexistent", "--reset"])
+        self.assertNotEqual(result.exit_code, 0)
+        self.assertIn("isn't the seeded live demo", result.output)
+        self.assertIn("/login", portal.app.test_client().get("/demo").headers["Location"])
+        with portal.app.app_context():
+            portal.Company.query.filter_by(name=portal.PUBLIC_DEMO_COMPANY).delete()
+            portal.db.session.commit()
+
+    def _utility_client(self, user_id):
+        client = portal.app.test_client()
+        with client.session_transaction() as state:
+            state["_user_id"] = str(user_id); state["_fresh"] = True; state["_csrf"] = "t"
+        return client
+
+    def _clear_utilities(self):
+        with portal.app.app_context():
+            portal.ProjectUtilityLine.query.delete(); portal.db.session.commit()
+
+    def test_utility_lines_save_edit_delete_and_show_to_clients(self):
+        self.addCleanup(self._clear_utilities)
+        admin = self._utility_client(self.user_a_id)
+        ajax = {"X-Requested-With": "XMLHttpRequest"}
+        bad = admin.post("/admin/projects/utilities", headers=ajax, data={"_csrf": "t", "project": "A project",
+                         "utility_type": "water", "points": "[[40.1,-76.1]]"})
+        self.assertEqual(bad.status_code, 400)
+        made = admin.post("/admin/projects/utilities", headers=ajax, data={"_csrf": "t", "project": "A project",
+                          "utility_type": "water", "label": "8in DI main", "points": "[[40.1,-76.1],[40.2,-76.2],[999,0]]"})
+        self.assertEqual(made.status_code, 200, made.data)
+        line = made.get_json()["utilities"][0]
+        self.assertEqual((line["type"], line["label"], len(line["points"])), ("water", "8in DI main", 2))
+        edited = admin.post("/admin/projects/utilities", headers=ajax, data={"_csrf": "t", "project": "A project",
+                            "id": line["id"], "utility_type": "gas", "label": "Gas", "points": "[[40.1,-76.1],[40.3,-76.3],[40.4,-76.4]]"})
+        self.assertEqual(edited.get_json()["utilities"][0]["type"], "gas")
+        self.assertEqual(len(edited.get_json()["utilities"]), 1)
+        page = admin.get("/admin/site-capture?map_project=A%20project")
+        self.assertIn(b'id="utility-editor"', page.data)
+        # Another company can neither see, edit nor delete it.
+        other = self._utility_client(self.user_b_id)
+        self.assertEqual(other.post(f"/admin/projects/utilities/{line['id']}/delete", headers=ajax,
+                                    data={"_csrf": "t", "project": "A project"}).status_code, 404)
+        self.assertEqual(other.post("/admin/projects/utilities", headers=ajax, data={"_csrf": "t", "project": "A project",
+                         "id": line["id"], "utility_type": "gas", "points": "[[1,1],[2,2]]"}).status_code, 400)
+        # Clients of the project see it in the viewer, with the Utilities toggle.
+        with portal.app.app_context():
+            access = portal.ProjectAccess.query.filter_by(company_id=self.company_a_id, project="A project").first()
+            created = access is None
+            if created:
+                access = portal.ProjectAccess(company_id=self.company_a_id, project="A project", code="UTIL",
+                                              share_token="utility-share-token", access_keyword="utilkey")
+                portal.db.session.add(access)
+            access.allow_media = access.allow_flight_scans = True
+            access.revoked_at, access.expires_at = None, None
+            b_line = portal.ProjectUtilityLine(company_id=self.company_b_id, project="A project", utility_type="electric",
+                                               label="Tenant B secret", points="[[1,1],[2,2]]")
+            portal.db.session.add(b_line); portal.db.session.commit()
+            code, token = access.code, access.share_token
+        if created:
+            self.addCleanup(lambda: self._drop_access("UTIL"))
+        viewer = portal.app.test_client()
+        with viewer.session_transaction() as state:
+            state["viewer_code"] = code; state["viewer_token"] = token
+        shown = viewer.get(f"/share/{token}?tab=map")
+        self.assertEqual(shown.status_code, 200)
+        self.assertIn(b'id="viewer-utility-toggle"', shown.data)
+        self.assertIn(b'"label": "Gas"', shown.data)
+        self.assertNotIn(b"Tenant B secret", shown.data)
+        gone = admin.post(f"/admin/projects/utilities/{line['id']}/delete", headers=ajax, data={"_csrf": "t", "project": "A project"})
+        self.assertEqual(gone.get_json()["utilities"], [])
+
+    def _drop_access(self, code):
+        with portal.app.app_context():
+            portal.ProjectAccess.query.filter_by(code=code).delete(); portal.db.session.commit()
+
+    def test_utility_lines_import_from_kml_and_geojson(self):
+        self.addCleanup(self._clear_utilities)
+        admin = self._utility_client(self.user_a_id)
+        ajax = {"X-Requested-With": "XMLHttpRequest"}
+        kml = (b'<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><Folder><name>Sanitary sewer</name>'
+               b'<Placemark><name>SS-1</name><LineString><coordinates>-76.1,40.1,0 -76.2,40.2,0</coordinates></LineString></Placemark>'
+               b'</Folder><Placemark><name>Fiber run</name><LineString><coordinates>-76.3,40.3 -76.4,40.4</coordinates></LineString></Placemark></Document></kml>')
+        done = admin.post("/admin/projects/utilities/import", headers=ajax, content_type="multipart/form-data",
+                          data={"_csrf": "t", "project": "A project", "utility_type": "other", "file": (BytesIO(kml), "site.kml")})
+        self.assertEqual(done.status_code, 200, done.data)
+        kinds = sorted((u["type"], u["label"]) for u in done.get_json()["utilities"])
+        self.assertEqual(kinds, [("sewer", "SS-1"), ("telecom", "Fiber run")])
+        self.assertEqual(done.get_json()["utilities"][0]["points"][0], [40.1, -76.1])
+        geo = json.dumps({"type": "FeatureCollection", "features": [
+            {"type": "Feature", "properties": {"name": "Main", "type": "water"},
+             "geometry": {"type": "MultiLineString", "coordinates": [[[-76.1, 40.1], [-76.2, 40.2]], [[-76.3, 40.3], [-76.4, 40.4]]]}},
+            {"type": "Feature", "properties": {"name": "Pole"}, "geometry": {"type": "Point", "coordinates": [-76, 40]}}]}).encode()
+        done = admin.post("/admin/projects/utilities/import", headers=ajax, content_type="multipart/form-data",
+                          data={"_csrf": "t", "project": "A project", "utility_type": "electric", "file": (BytesIO(geo), "lines.geojson")})
+        self.assertEqual(done.status_code, 200, done.data)
+        self.assertEqual(sum(1 for u in done.get_json()["utilities"] if u["type"] == "water"), 2)
+        evil = b'<?xml version="1.0"?><!DOCTYPE kml [<!ENTITY x SYSTEM "file:///etc/passwd">]><kml><Placemark><name>&x;</name></Placemark></kml>'
+        refused = admin.post("/admin/projects/utilities/import", headers=ajax, content_type="multipart/form-data",
+                             data={"_csrf": "t", "project": "A project", "file": (BytesIO(evil), "bad.kml")})
+        self.assertEqual(refused.status_code, 400)
+        for payload, name in ((b"not json", "x.geojson"), (b"hello", "x.txt"), (b'{"type":"Point","coordinates":[1,2]}', "p.json")):
+            self.assertEqual(admin.post("/admin/projects/utilities/import", headers=ajax, content_type="multipart/form-data",
+                             data={"_csrf": "t", "project": "A project", "file": (BytesIO(payload), name)}).status_code, 400, name)
+        self.assertEqual(admin.post("/admin/projects/utilities/import", headers=ajax, content_type="multipart/form-data",
+                         data={"_csrf": "t", "project": "B project", "file": (BytesIO(geo), "l.geojson")}).status_code, 400)
+
+    def test_utility_import_type_guessing_and_bad_geometry(self):
+        guess = portal.guess_utility_type
+        self.assertEqual(guess("Electric", "Water main"), "electric")       # folder wins, any case
+        self.assertEqual(guess("", "Parkview Commons line"), "")            # no false matches on parts of words
+        self.assertEqual(guess("", "Vegas Plaza"), "")
+        self.assertEqual(guess("", "York Data Center feed"), "")
+        self.assertEqual(guess("Sanitary sewer", ""), "sewer")
+        kml = (b'<?xml version="1.0"?><kml xmlns="http://www.opengis.net/kml/2.2"><Document><name>Vegas Commons utilities</name>'
+               b'<Placemark><name>Line 1</name><LineString><coordinates>-76.1,40.1 -76.2,40.2</coordinates></LineString></Placemark>'
+               b'</Document></kml>')
+        self.assertEqual(portal.parse_utility_file("a.kml", kml, "other")[0][0], "other")  # document title isn't a hint
+        for geometry in ({"type": "LineString", "coordinates": None}, {"type": "MultiPolygon", "coordinates": [5]},
+                         {"type": "Polygon", "coordinates": [None]}, {"type": "LineString", "coordinates": [[1, "x"], "y"]}):
+            with self.assertRaises(ValueError):
+                portal.parse_utility_file("a.geojson", json.dumps({"type": "Feature", "geometry": geometry}).encode(), "water")
+        with self.assertRaises(ValueError):
+            portal.parse_utility_file("a.geojson", b"[1, 2, 3]", "water")
+
+    def test_signup_code_locks_after_five_wrong_tries(self):
+        client = portal.app.test_client()
+        page = client.get("/register?plan=basic")
+        csrf = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
+        with portal.app.app_context():
+            plan_id = portal.SubscriptionPlan.query.filter_by(name="Basic").first().id
+        data = {"_csrf": csrf, "company_name": "Lock Co", "email": "lock@example.test",
+                "password": "test-password-123", "confirm_password": "test-password-123",
+                "plan_id": str(plan_id), "billing_interval": "monthly", "accept_policies": "yes"}
+        with patch.object(portal, "send_account_email", return_value=True) as send_mail:
+            client.post("/register", data=data)
+        code = re.search(r"code is: (\d{6})", send_mail.call_args.args[2]).group(1)
+        wrong = "000000" if code != "000000" else "111111"
+        for _ in range(5):
+            client.post("/verify-code", data={"_csrf": csrf, "code": wrong})
+        late = client.post("/verify-code", data={"_csrf": csrf, "code": code})
+        self.assertEqual(late.status_code, 400)
+        with patch.object(portal, "send_account_email", return_value=True) as send_mail:
+            client.post("/verify-code/resend", data={"_csrf": csrf})
+        fresh = re.search(r"code is: (\d{6})", send_mail.call_args.args[2]).group(1)
+        with portal.app.app_context():
+            portal.RateLimitEvent.query.filter_by(route="verify-code-user").delete(); portal.db.session.commit()
+        self.assertEqual(client.post("/verify-code", data={"_csrf": csrf, "code": fresh}).status_code, 302)
+
     def test_registration_remains_pending_without_stripe_confirmation(self):
         client = portal.app.test_client()
         page = client.get("/register?plan=basic")
@@ -1022,8 +1852,11 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(rejected.status_code, 400)
         response = client.post("/register", data=registration_data)
         self.assertEqual(response.status_code, 201)
+        # A duplicate signup must not reveal that the email is already registered:
+        # it returns the same pending response as a new signup and creates nothing
+        # (verified by the company/subscription counts below).
         duplicate = client.post("/register", data=registration_data)
-        self.assertEqual(duplicate.status_code, 400)
+        self.assertEqual(duplicate.status_code, 201)
         with portal.app.app_context():
             user = portal.User.query.filter_by(email="pat@example.test").first()
             membership = portal.CompanyMembership.query.filter_by(user_id=user.id).first()
@@ -1065,6 +1898,16 @@ class TenantIsolationTests(unittest.TestCase):
             user = portal.User.query.filter_by(email="pat@example.test").first()
             self.assertTrue(user.email_verified)
             self.assertFalse(user.active)
+
+    def test_project_less_tenant_models_scope_for_employees_without_error(self):
+        # StorageReservation is a TENANT_MODEL with no `project` column. The
+        # employee (non-admin) tenant filter must scope it by company only; adding
+        # the project predicate raised AttributeError and 500'd employee requests
+        # (e.g. the upload quota-reservation path).
+        with portal.app.test_request_context("/"):
+            login_user(portal.db.session.get(portal.User, self.employee_id))
+            reservations = portal.StorageReservation.query.all()
+        self.assertEqual(reservations, [])
 
     def test_password_reset_response_does_not_reveal_if_email_exists(self):
         client = portal.app.test_client()
@@ -1247,11 +2090,11 @@ class TenantIsolationTests(unittest.TestCase):
         uploaded = None
         with patch.dict(portal.os.environ, {"STORAGE_BACKEND": "local"}), portal.app.test_request_context("/admin/upload"):
             login_user(portal.db.session.get(portal.User, user_id))
-            uploaded = portal.save_upload(FileStorage(stream=BytesIO(b"a" * 500), filename="large.mp4"))
+            uploaded = portal.save_upload(FileStorage(stream=BytesIO(b"\x00\x00\x00\x18ftyp" + b"a" * 492), filename="large.mp4"))
             self.assertEqual(uploaded[1], 500)
             self.assertIsNotNone(uploaded[4])
             with self.assertRaisesRegex(ValueError, "storage allowance"):
-                portal.save_upload(FileStorage(stream=BytesIO(b"b" * 200), filename="overflow.mp4"))
+                portal.save_upload(FileStorage(stream=BytesIO(b"\x00\x00\x00\x18ftyp" + b"b" * 192), filename="overflow.mp4"))
             reservation = portal.StorageReservation.query.filter_by(id=uploaded[4], company_id=company_id).one()
             self.assertEqual(reservation.file_size, 500)
             portal.release_storage_reservation(uploaded[4])
@@ -1271,7 +2114,7 @@ class TenantIsolationTests(unittest.TestCase):
         with client.session_transaction() as state:
             state["_user_id"] = str(self.user_a_id)
             state["_fresh"] = True
-        page = client.get("/admin/upload")
+        page = client.get("/admin/upload", follow_redirects=True)
         csrf = re.search(rb'name="_csrf" value="([^"]+)"', page.data).group(1).decode()
         with patch.dict(os.environ, {"STORAGE_BACKEND": "local"}):
             response = client.post("/admin/upload", data={

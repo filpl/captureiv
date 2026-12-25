@@ -1,0 +1,7 @@
+{% from '_logo.html' import civ_logo %}{% extends 'base.html' %}{% block title %}Open the live demo{% endblock %}{% block content %}
+<section class="login-card saas-card"><div class="brand large civ-brand">{{ civ_logo('light', 'Capture Intelligence Visualized') }}</div>
+<p class="eyebrow">LIVE DEMO</p><h1>Open the live demo?</h1>
+<p class="muted">You already have a client project open in this browser. Opening the demo closes it here; you can open your project again with its link and access code.</p>
+<form method="post" action="{{ url_for('public_demo') }}" class="form-stack"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><button class="button primary full">Open the live demo <span>→</span></button></form>
+<p class="fineprint"><a href="{{ config.get('MARKETING_SITE_URL', 'https://www.captureiv.com') }}/">Back to Capture IV</a></p></section>
+{% endblock %}

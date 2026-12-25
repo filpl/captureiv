@@ -7,6 +7,8 @@ import mimetypes
 import math
 import sys
 import time
+import posixpath
+from contextlib import contextmanager
 from datetime import datetime, date, timedelta
 from io import BytesIO
 from functools import wraps
@@ -24,15 +26,15 @@ from email.utils import make_msgid
 
 from flask import (
     Flask, render_template, request, redirect, url_for, flash,
-    send_from_directory, abort, session, jsonify, make_response, g, has_request_context
+    send_from_directory, abort, session, jsonify, make_response, g, has_request_context, Response
 )
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import (
     LoginManager, UserMixin, login_user, logout_user, login_required,
     current_user
 )
-from sqlalchemy import inspect, text, or_, func, event
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy import inspect, text, or_, func, event, select
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import with_loader_criteria, Session
 from werkzeug.security import generate_password_hash, check_password_hash
 from werkzeug.utils import secure_filename
@@ -152,7 +154,10 @@ app.config.update(
     REMEMBER_COOKIE_HTTPONLY=True,
     REMEMBER_COOKIE_SAMESITE="Lax",
     REMEMBER_COOKIE_SECURE=secure_cookies,
-    MARKETING_SITE_URL=os.environ.get("MARKETING_SITE_URL", "https://www.captureiv.com").strip().rstrip("/"),
+    MARKETING_SITE_URL=os.environ.get("MARKETING_SITE_URL", "https://captureiv.com").strip().rstrip("/"),
+    # Public media links are served from their own host (e.g. https://view.captureiv.com)
+    # so viewers never share cookies or pages with the platform. Empty = same host.
+    VIEWER_BASE_URL=os.environ.get("VIEWER_BASE_URL", "").strip().rstrip("/"),
     GOOGLE_MAPS_API_KEY=os.environ.get("GOOGLE_MAPS_API_KEY", "").strip(),
 )
 if app_env == "production":
@@ -195,7 +200,21 @@ login_manager.login_message = "Please sign in to continue."
 
 ALLOWED_VIDEO = {"mp4", "mov", "m4v", "webm", "avi"}
 ALLOWED_DOCS = {"pdf", "jpg", "jpeg", "png", "csv", "xlsx", "docx", "txt", "zip"}
-DIRECTIONS = ["W-E", "S-N", "SW-N", "SW-E", "E-SW"]
+DIRECTIONS = ["W-E", "S-N", "SW-N", "SW-E", "E-SW", "N-S", "E-W", "NW-SE", "NE-SW", "Custom"]
+# Site capture routes use spelled-out directions; videos uploaded for a route store the short code.
+ROUTE_DIRECTION_CODES = {"North → South": "N-S", "South → North": "S-N", "Northwest → Southeast": "NW-SE",
+                         "Northeast → Southwest": "NE-SW", "East → West": "E-W", "West → East": "W-E",
+                         "Custom path": "Custom"}
+
+
+def normalize_direction(value):
+    value = str(value or "").strip()
+    return ROUTE_DIRECTION_CODES.get(value, value)
+
+
+DIRECTION_LABELS = {"W-E": "West → East", "E-W": "East → West", "S-N": "South → North", "N-S": "North → South",
+                    "SW-N": "Southwest → North", "SW-E": "Southwest → East", "E-SW": "East → Southwest",
+                    "NW-SE": "Northwest → Southeast", "NE-SW": "Northeast → Southwest", "Custom": "Custom path"}
 MAP_DIRECTIONS = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
 
 
@@ -231,8 +250,24 @@ SITE_BOUNDARY_NAME_SCHEMA_REVISION = "0019_project_site_boundary_name"
 PROJECT_CODE_EMAIL_SCHEMA_REVISION = "0018_project_code_email_schedule"
 WALKTHROUGH_SCHEMA_REVISION = "0020_site_walkthrough_service"
 WALKTHROUGH_CAPTURE_SCHEMA_REVISION = "0021_walkthrough_field_capture"
+SHARE_KEYWORD_SCHEMA_REVISION = "0022_share_keyword_email_gate"
+EMAIL_OPTOUT_SCHEMA_REVISION = "0023_email_opt_out"
+SHARE_LINK_CODE_SCHEMA_REVISION = "0024_share_link_code_mode"
+MEDIA_LIBRARY_SCHEMA_REVISION = "0025_media_library"
+PROJECT_SCAN_SCHEMA_REVISION = "0026_project_scans"
+SITE_IMAGE_BOUNDS_SCHEMA_REVISION = "0027_site_image_bounds"
+SHARE_TABS_SCHEMA_REVISION = "0028_share_tab_choices"
+UTILITY_LINES_SCHEMA_REVISION = "0029_project_utility_lines"
 BASIC_MONTHLY_PRICE_CENTS = 39900
 BASIC_ANNUAL_PRICE_CENTS = BASIC_MONTHLY_PRICE_CENTS * 12  # $4,788: twelve months at $399, no discount.
+
+
+def annual_billing_enabled():
+    """Annual sign-up is hidden until ANNUAL_BILLING_ENABLED is turned on.
+
+    Existing annual subscriptions, refund reviews and the owner console are
+    unaffected; this only controls whether new customers can choose annual."""
+    return os.environ.get("ANNUAL_BILLING_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
 BASIC_PROJECT_LIMIT = 1
 BASIC_ACCOUNT_LIMIT = 2
 BASIC_STORAGE_LIMIT_BYTES = 1_000_000_000_000  # 1 TB in decimal bytes.
@@ -294,8 +329,14 @@ class ProjectAccess(db.Model):
     company_id = db.Column(db.Integer, db.ForeignKey("company.id"), nullable=True, index=True)
     allow_overview = db.Column(db.Boolean, nullable=False, default=False)
     allow_media = db.Column(db.Boolean, nullable=False, default=False)
+    # Which viewer tabs a client share shows: Flight Scans map, Media (allow_media) and Site walkthrough.
+    allow_flight_scans = db.Column(db.Boolean, nullable=False, default=True)
+    allow_walkthrough = db.Column(db.Boolean, nullable=False, default=True)
     allow_documents = db.Column(db.Boolean, nullable=False, default=False)
     client_emails = db.Column(db.Text, nullable=False, default="")
+    access_keyword = db.Column(db.String(80), nullable=False, default="")
+    access_mode = db.Column(db.String(10), nullable=False, default="email")
+    code_attempts = db.Column(db.Integer, nullable=False, default=0)
     code_email_message_id = db.Column(db.String(255), nullable=False, default="")
     last_code_email_at = db.Column(db.DateTime, nullable=True)
     expires_at = db.Column(db.DateTime, nullable=True)
@@ -361,6 +402,8 @@ class ProjectSiteSetup(db.Model):
     locked = db.Column(db.Boolean, default=True, nullable=False)
     boundary_json = db.Column(db.Text, nullable=False, default="[]")
     boundary_name = db.Column(db.String(160), nullable=False, default="")
+    # Where the site image sits on the map ([[south, west], [north, east]]), shared by editor and client viewer.
+    image_bounds_json = db.Column(db.Text, nullable=False, default="")
     updated_at = db.Column(db.DateTime, default=now_utc, onupdate=now_utc, nullable=False)
     company_id = db.Column(db.Integer, db.ForeignKey("company.id"), nullable=True, index=True)
     __table_args__ = (db.UniqueConstraint("company_id", "project", name="uq_project_site_setup_company_project"),)
@@ -378,6 +421,68 @@ class ProjectFlightPath(db.Model):
     created_at = db.Column(db.DateTime, default=now_utc, nullable=False)
     flight = db.relationship("Flight", lazy="joined")
     company_id = db.Column(db.Integer, db.ForeignKey("company.id"), nullable=True, index=True)
+
+
+# Underground/site utility lines drawn or imported on Site capture and shown to clients as toggleable layers.
+UTILITY_TYPES = {  # key: (label, APWA-style colour; storm uses purple to stay distinct from sanitary sewer)
+    "electric": ("Electric", "#ff3b30"), "water": ("Water", "#1e90ff"), "sewer": ("Sanitary sewer", "#22c55e"),
+    "gas": ("Gas", "#ffcc00"), "telecom": ("Telecom", "#ff8a00"), "storm": ("Storm drain", "#a855f7"),
+    "other": ("Other", "#e5e7eb"),
+}
+UTILITY_MAX_POINTS = 2000
+UTILITY_MAX_LINES = 500
+
+
+class ProjectUtilityLine(db.Model):
+    id = db.Column(db.Integer, primary_key=True)
+    project = db.Column(db.String(160), nullable=False, index=True)
+    utility_type = db.Column(db.String(20), nullable=False, default="other")
+    label = db.Column(db.String(160), nullable=False, default="")
+    points = db.Column(db.Text, nullable=False, default="[]")
+    created_at = db.Column(db.DateTime, default=now_utc, nullable=False)
+    company_id = db.Column(db.Integer, db.ForeignKey("company.id"), nullable=True, index=True)
+
+
+class ProjectScan(db.Model):
+    """A laser scan (LAS/LAZ/E57) of a project site on one capture date. The original is kept for
+    download; a converted web copy (points), a georeferenced top-down map overlay and a thumbnail are
+    made in the background. file_size counts the original plus those converted copies."""
+    id = db.Column(db.Integer, primary_key=True)
+    project = db.Column(db.String(160), nullable=False, index=True)
+    date = db.Column(db.Date, nullable=False, index=True)
+    name = db.Column(db.String(160), nullable=False, default="")
+    filename = db.Column(db.String(500), nullable=False)
+    original_filename = db.Column(db.String(255), nullable=False, default="")
+    source_size = db.Column(db.BigInteger, nullable=False, default=0)
+    file_size = db.Column(db.BigInteger, nullable=False, default=0)
+    status = db.Column(db.String(20), nullable=False, default="processing")
+    error = db.Column(db.String(300), nullable=False, default="")
+    processing_started_at = db.Column(db.DateTime, nullable=True)
+    points_filename = db.Column(db.String(500), nullable=False, default="")
+    overlay_filename = db.Column(db.String(500), nullable=False, default="")
+    thumb_filename = db.Column(db.String(500), nullable=False, default="")
+    point_count = db.Column(db.BigInteger, nullable=False, default=0)
+    meta_json = db.Column(db.Text, nullable=False, default="{}")
+    uploaded_by = db.Column(db.Integer, nullable=True)
+    uploaded_at = db.Column(db.DateTime, default=now_utc, nullable=False)
+    company_id = db.Column(db.Integer, db.ForeignKey("company.id"), nullable=True, index=True)
+
+    @property
+    def meta(self):
+        try:
+            value = json.loads(self.meta_json or "{}")
+        except (TypeError, json.JSONDecodeError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    @property
+    def overlay_bounds(self):
+        bounds = (self.meta.get("geo") or {}).get("bounds")
+        return bounds if self.status == "ready" and self.overlay_filename and bounds else None
+
+    @property
+    def derived_files(self):
+        return [name for name in (self.points_filename, self.overlay_filename, self.thumb_filename) if name]
 
 
 class ProjectMapPin(db.Model):
@@ -536,6 +641,69 @@ WALKTHROUGH_MODELS = (WalkthroughSheet, WalkthroughModel, WalkthroughSession, Wa
 WALKTHROUGH_FILE_MODELS = (WalkthroughSheet, WalkthroughModel, WalkthroughMedia)
 
 
+class MediaVideo(db.Model):
+    """A video in the company media library: labelled, tagged and filed under one project."""
+    __tablename__ = "media_video"
+    id = db.Column(db.Integer, primary_key=True)
+    project = db.Column(db.String(160), nullable=False, index=True)
+    title = db.Column(db.String(200), nullable=False, default="")
+    tags = db.Column(db.Text, nullable=False, default="[]")
+    filename = db.Column(db.String(500), unique=True, nullable=False)
+    original_filename = db.Column(db.String(500), nullable=False, default="")
+    file_size = db.Column(db.BigInteger, nullable=False, default=0)
+    checksum_sha256 = db.Column(db.String(64), nullable=False, default="")
+    uploaded_by = db.Column(db.Integer, nullable=True, index=True)
+    uploaded_at = db.Column(db.DateTime, default=now_utc, nullable=False, index=True)
+    # Cloudflare Stream copy that plays on every device ("" when Stream is not configured).
+    stream_uid = db.Column(db.String(64), nullable=False, default="")
+    stream_status = db.Column(db.String(20), nullable=False, default="")
+    stream_host = db.Column(db.String(160), nullable=False, default="")
+    stream_token = db.Column(db.Text, nullable=False, default="")
+    stream_token_expires = db.Column(db.DateTime, nullable=True)
+    stream_checked_at = db.Column(db.DateTime, nullable=True)
+    company_id = db.Column(db.Integer, db.ForeignKey("company.id"), nullable=True, index=True)
+
+    @property
+    def tag_list(self):
+        try:
+            values = json.loads(self.tags or "[]")
+        except (TypeError, json.JSONDecodeError):
+            return []
+        return [str(value) for value in values if str(value).strip()] if isinstance(values, list) else []
+
+
+class MediaShare(db.Model):
+    """A public link to one library video ("video") or to the whole library ("library").
+
+    mode "open" plays for anyone with the link; "keyword" asks for a keyword first
+    (stored only as a hash). projects_json limits a library link to a fixed set of
+    projects (used when a team member shares); NULL means every company project.
+    """
+    __tablename__ = "media_share"
+    id = db.Column(db.Integer, primary_key=True)
+    kind = db.Column(db.String(10), nullable=False, default="video")
+    video_id = db.Column(db.Integer, db.ForeignKey("media_video.id"), nullable=True, index=True)
+    token = db.Column(db.String(64), unique=True, nullable=False, default=lambda: secrets.token_urlsafe(32))
+    mode = db.Column(db.String(10), nullable=False, default="open")
+    keyword_hash = db.Column(db.String(255), nullable=False, default="")
+    projects_json = db.Column(db.Text, nullable=True)
+    show_map = db.Column(db.Boolean, nullable=False, default=False)
+    map_project = db.Column(db.String(160), nullable=False, default="")
+    expires_at = db.Column(db.DateTime, nullable=True)
+    revoked_at = db.Column(db.DateTime, nullable=True)
+    view_count = db.Column(db.Integer, nullable=False, default=0)
+    last_viewed_at = db.Column(db.DateTime, nullable=True)
+    failed_attempts = db.Column(db.Integer, nullable=False, default=0)
+    locked_until = db.Column(db.DateTime, nullable=True)
+    created_by = db.Column(db.Integer, nullable=True, index=True)
+    created_at = db.Column(db.DateTime, default=now_utc, nullable=False)
+    company_id = db.Column(db.Integer, db.ForeignKey("company.id"), nullable=True, index=True)
+
+
+# Shares come first so tenant-wide Core deletes remove them before the videos they reference.
+MEDIA_MODELS = (MediaShare, MediaVideo)
+
+
 class AuditLog(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     user_id = db.Column(db.Integer, db.ForeignKey("user.id"), nullable=True, index=True)
@@ -653,6 +821,26 @@ class UploadTransfer(db.Model):
     )
 
 
+class ShareAccessOtp(db.Model):
+    """One-time email codes that confirm a visitor owns an allow-listed address
+    for an email-restricted project share. Public-viewer data (not tenant-scoped)."""
+    id = db.Column(db.Integer, primary_key=True)
+    access_id = db.Column(db.Integer, db.ForeignKey("project_access.id"), nullable=False, index=True)
+    email = db.Column(db.String(254), nullable=False, index=True)
+    code_hash = db.Column(db.String(64), nullable=False)
+    expires_at = db.Column(db.DateTime, nullable=False)
+    attempts = db.Column(db.Integer, nullable=False, default=0)
+    used_at = db.Column(db.DateTime, nullable=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=now_utc)
+
+
+class EmailOptOut(db.Model):
+    """Addresses that opted out of non-essential Capture IV email."""
+    id = db.Column(db.Integer, primary_key=True)
+    email = db.Column(db.String(254), unique=True, nullable=False, index=True)
+    created_at = db.Column(db.DateTime, nullable=False, default=now_utc)
+
+
 class StorageReservation(db.Model):
     """Short-lived quota reservation while a regular upload is being stored."""
     id = db.Column(db.String(36), primary_key=True)
@@ -738,7 +926,7 @@ class RateLimitEvent(db.Model):
 
 TENANT_MODELS = (ProjectAccess, ProjectSiteMap, ProjectPhotoReference, ProjectPhotoAnnotation,
                  ProjectPinnedPhoto, ProjectSiteSetup, ProjectFlightPath, ProjectMapPin, Flight, ProjectFile, UploadTransfer,
-                 StorageReservation) + WALKTHROUGH_MODELS
+                 StorageReservation, ProjectScan, ProjectUtilityLine) + WALKTHROUGH_MODELS + MEDIA_MODELS
 
 
 def current_membership():
@@ -783,7 +971,10 @@ def apply_company_scope(execute_state):
         g.resolving_company_scope = False
     statement = execute_state.statement
     for model in TENANT_MODELS:
-        if is_company_admin:
+        # Models without a `project` column (e.g. StorageReservation) are scoped
+        # by company only; adding the project predicate would raise at statement
+        # build and 500 employee requests that touch them.
+        if is_company_admin or not hasattr(model, "project"):
             criterion = lambda entity: entity.company_id == company_id
         else:
             criterion = lambda entity: (entity.company_id == company_id) & entity.project.in_(assigned_projects)
@@ -938,6 +1129,60 @@ def legal_url(slug):
 
 
 app.jinja_env.globals["legal_url"] = legal_url
+app.jinja_env.globals["annual_billing_enabled"] = annual_billing_enabled
+
+DUMMY_PASSWORD_HASH = generate_password_hash(secrets.token_urlsafe(24))
+
+
+@app.context_processor
+def direction_label_context():
+    return {"direction_labels": DIRECTION_LABELS}
+
+
+@app.after_request
+def security_headers(response):
+    """Browser protections on every response; a route's own headers win."""
+    headers = response.headers
+    headers.setdefault("X-Content-Type-Options", "nosniff")
+    headers.setdefault("X-Frame-Options", "DENY")
+    headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    headers.setdefault("Content-Security-Policy", "frame-ancestors 'none'; base-uri 'self'; object-src 'none'")
+    headers.setdefault("Permissions-Policy", "accelerometer=(), camera=(), geolocation=(), gyroscope=(), "
+                                             "magnetometer=(), microphone=(), usb=()")
+    # Allow popups (Google sign-in) to keep their opener; block other cross-origin windows.
+    headers.setdefault("Cross-Origin-Opener-Policy", "same-origin-allow-popups")
+    headers.setdefault("X-Permitted-Cross-Domain-Policies", "none")
+    # Only the legal pages belong in search results; sign-in and project pages stay out.
+    if not request.path.startswith("/legal"):
+        headers.setdefault("X-Robots-Tag", "noindex, nofollow")
+    # Pages carry per-session CSRF tokens and private data: never cache them.
+    if response.mimetype == "text/html" and not request.path.startswith("/legal"):
+        headers.setdefault("Cache-Control", "no-store")
+    if app.config.get("APP_ENV") == "production":
+        headers.setdefault("Strict-Transport-Security", "max-age=31536000")
+    return response
+
+
+SECURITY_TXT = ("Contact: mailto:support@captureiv.com\nExpires: 2027-11-12T00:00:00.000Z\nPreferred-Languages: en\n"
+                "Canonical: https://app.captureiv.com/.well-known/security.txt\n"
+                "Canonical: https://www.captureiv.com/.well-known/security.txt\n"
+                "Policy: https://www.captureiv.com/contact\n")
+
+
+@app.get("/.well-known/security.txt")
+@app.get("/security.txt")
+def security_txt():
+    return Response(SECURITY_TXT, mimetype="text/plain")
+
+
+@app.get("/robots.txt")
+def robots_txt():
+    return Response("User-agent: *\nAllow: /legal/\nDisallow: /\n", mimetype="text/plain")
+
+
+@app.get("/favicon.ico")
+def favicon_ico():
+    return redirect(url_for("static", filename="favicon.svg"), 301)
 
 
 def legal_details():
@@ -963,10 +1208,10 @@ def record_policy_acceptance(user_id, resource_type, resource_id):
         resource_type=resource_type, resource_id=str(resource_id),
         detail=json.dumps({"terms_version": ACCOUNT_TERMS_VERSION,
                            "privacy_notice_version": PRIVACY_NOTICE_VERSION}),
-        ip_address=(request.headers.get("X-Forwarded-For", request.remote_addr) or "")[:80]))
+        ip_address=(request.remote_addr or "")[:80]))
 
 WORKSPACE_PAGES = {"dashboard", "admin", "upload", "site_capture", "fieldview_sandbox",
-                   "walkthrough.index", "walkthrough.view"}
+                   "walkthrough.index", "walkthrough.view", "media_library.index"}
 
 
 @app.context_processor
@@ -986,6 +1231,8 @@ def navigation_context():
         section = "admin"
     elif request.path.startswith("/walkthrough"):
         section = "walkthrough"
+    elif request.path.startswith("/media"):
+        section = "media"
     else:
         section = "archive"
     membership = current_membership()
@@ -994,7 +1241,10 @@ def navigation_context():
     nav_tools = {}
     if company_id and current_user.is_authenticated:
         nav_tools["site_capture"] = bool(current_user.is_admin and company_feature_enabled("site_maps", company_id))
-        nav_tools["upload"] = bool(company_feature_enabled("flight_scans", company_id) and (
+        nav_tools["media"] = bool(current_user.active and membership.company
+                                  and membership.company.status == "active")
+        # Users with Site capture upload there; the separate Upload page is for everyone else.
+        nav_tools["upload"] = bool(not nav_tools["site_capture"] and company_feature_enabled("flight_scans", company_id) and (
             current_user.is_admin or ProjectAssignment.query.filter_by(
                 company_id=company_id, user_id=current_user.id).first() is not None))
     return {"nav_section": section, "nav_company": membership.company if membership else None,
@@ -1044,8 +1294,10 @@ def protect_private_upload_directory():
     # static root. Keep existing files in place, but never serve them through
     # the framework's unauthenticated static-file handler.
     if request.endpoint == "static":
+        # Normalise first: "./uploads/x" or "a/../uploads/x" must not slip past the check.
         filename = (request.view_args or {}).get("filename", "").replace("\\", "/")
-        if filename.split("/", 1)[0].lower() == "uploads":
+        name = posixpath.normpath(filename).lstrip("/")
+        if name.startswith("..") or name.split("/", 1)[0].lower() == "uploads":
             abort(404)
 
 
@@ -1057,7 +1309,9 @@ def rate_limit_sensitive_routes():
              "/register": ("registration", 8, timedelta(hours=1)),
              "/forgot-password": ("recovery", 8, timedelta(hours=1)),
              "/resend-verification": ("verification", 8, timedelta(hours=1)),
-             "/": ("viewer-code", 20, timedelta(minutes=10))}.get(request.path)
+             "/verify-code": ("verify-code", 12, timedelta(minutes=15)),
+             "/verify-code/resend": ("verification", 8, timedelta(hours=1)),
+             "/": ("viewer-code-open", 12, timedelta(minutes=10))}.get(request.path)
     if route is None and request.path.startswith("/share/"):
         route = ("viewer-code", 20, timedelta(minutes=10))
     if not route:
@@ -1069,6 +1323,15 @@ def rate_limit_sensitive_routes():
     count = RateLimitEvent.query.filter_by(route=key, subject_hash=subject).filter(RateLimitEvent.created_at >= cutoff).count()
     if count >= maximum:
         abort(429, "Too many attempts. Wait a while and try again.")
+    # The tokenless public code box ('/') resolves a 4-letter code across every
+    # tenant, so a single IP limit cannot stop a distributed guess. Cap total
+    # attempts globally as a circuit breaker. The '/share/<token>' flow needs the
+    # unguessable 256-bit link, so it is intentionally exempt and stays available
+    # to legitimate clients even while this breaker is tripped.
+    if key == "viewer-code-open":
+        global_attempts = RateLimitEvent.query.filter_by(route=key).filter(RateLimitEvent.created_at >= cutoff).count()
+        if global_attempts >= 240:
+            abort(429, "Too many attempts. Wait a while and try again.")
     db.session.add(RateLimitEvent(route=key, subject_hash=subject))
     db.session.commit()
 
@@ -1110,9 +1373,15 @@ def subscription_retrieval_deadline(subscription):
     return ended_at + timedelta(days=90)
 
 
+# Pages and assets anyone may load, whatever the state of their workspace: the
+# stylesheets/scripts/fonts every page needs and the legal pages checkout links to.
+BILLING_GATE_OPEN_ENDPOINTS = {"logout", "static", "legal_index", "legal_page", "api_health"}
+
+
 @app.before_request
 def enforce_workspace_billing_window():
-    if not has_request_context() or not current_user.is_authenticated or request.endpoint == "logout":
+    if (not has_request_context() or not current_user.is_authenticated
+            or request.endpoint in BILLING_GATE_OPEN_ENDPOINTS):
         return
     # Platform staff administer paying companies without owning a subscription.
     if current_user.platform_owner and current_user.active:
@@ -1183,6 +1452,58 @@ def enforce_workspace_billing_window():
 
 def ext_allowed(filename, allowed):
     return bool(filename and "." in filename and filename.rsplit(".", 1)[1].lower() in allowed)
+
+
+def clean_line(value, limit):
+    """One-line user text: drop control characters (CR/LF, tabs, NUL) and trim to a length limit."""
+    return re.sub(r"[\x00-\x1f\x7f]+", " ", str(value or "")).strip()[:limit]
+
+
+UPLOAD_HEAD_BYTES = 8192
+_MARKUP_IN_TEXT = re.compile(rb"<\s*(?:!doctype|html|script|svg|iframe|object|embed)\b|javascript:", re.I)
+
+
+def upload_signature_ok(ext, head):
+    """Check an upload's first bytes against its extension.
+
+    Blocks disguised or suspicious files (an executable or web page renamed to
+    .pdf/.jpg/.mp4, HTML or script hidden in a .txt/.csv). Unknown types fail."""
+    ext = (ext or "").lower()
+    if ext == "pdf":
+        return head.startswith(b"%PDF-")
+    if ext in {"jpg", "jpeg"}:
+        return head.startswith(b"\xff\xd8\xff")
+    if ext == "png":
+        return head.startswith(b"\x89PNG\r\n\x1a\n")
+    if ext == "webp":
+        return head.startswith(b"RIFF") and head[8:12] == b"WEBP"
+    if ext in {"tif", "tiff"}:
+        return head[:4] in {b"II*\x00", b"MM\x00*", b"II+\x00", b"MM\x00+"}
+    if ext in {"zip", "docx", "xlsx"}:
+        return head[:4] in {b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08"}
+    if ext == "glb":
+        return head.startswith(b"glTF")
+    if ext in {"las", "laz"}:
+        return head.startswith(b"LASF")
+    if ext == "e57":
+        return head.startswith(b"ASTM-E57")
+    if ext in {"mp4", "m4v", "mov"}:
+        return head[4:8] in {b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot"}
+    if ext == "webm":
+        return head.startswith(b"\x1aE\xdf\xa3")
+    if ext == "avi":
+        return head.startswith(b"RIFF") and head[8:12] == b"AVI "
+    if ext in {"csv", "txt"}:
+        text = head
+        if head.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text = head.decode("utf-16", "ignore").encode("utf-8", "ignore")
+        elif b"\x00" in head:
+            return False
+        return not _MARKUP_IN_TEXT.search(text)
+    return False
+
+
+DOWNLOAD_ONLY_EXTENSIONS = {"txt", "csv", "zip", "docx", "xlsx", "las", "laz", "e57"}
 
 
 def video_signature_valid(stream, filename):
@@ -1286,15 +1607,47 @@ def sha256_file(path, chunk_size=8 * 1024 * 1024):
     return digest.hexdigest()
 
 
-STORAGE_FILE_MODELS = (Flight, ProjectFile, ProjectSiteMap, ProjectPhotoReference, ProjectPinnedPhoto) + WALKTHROUGH_FILE_MODELS
+STORAGE_FILE_MODELS = (Flight, ProjectFile, ProjectSiteMap, ProjectPhotoReference, ProjectPinnedPhoto) + WALKTHROUGH_FILE_MODELS + (MediaVideo, ProjectScan)
+
+
+@contextmanager
+def company_wide_queries():
+    """Run ORM queries without the per-user project filter (callers filter by company).
+
+    Quota must count every file in the company. Without this, an employee's
+    tenant scope hides other projects' files and the quota check undercounts.
+    """
+    previous = getattr(g, "resolving_company_scope", False) if has_request_context() else False
+    if has_request_context():
+        g.resolving_company_scope = True
+    try:
+        yield
+    finally:
+        if has_request_context():
+            g.resolving_company_scope = previous
 
 
 def company_storage_bytes(company_id):
-    return sum(
-        db.session.query(func.coalesce(func.sum(model.file_size), 0))
-        .filter_by(company_id=company_id).scalar() or 0
-        for model in STORAGE_FILE_MODELS
-    )
+    with company_wide_queries():
+        return sum(
+            db.session.query(func.coalesce(func.sum(model.file_size), 0))
+            .filter_by(company_id=company_id).scalar() or 0
+            for model in STORAGE_FILE_MODELS
+        )
+
+
+def company_reserved_bytes(company_id, now=None):
+    """Bytes held by unfinished uploads (local reservations and in-flight R2 transfers)."""
+    now = now or now_utc()
+    with company_wide_queries():
+        local_reserved = (db.session.query(func.coalesce(func.sum(StorageReservation.file_size), 0))
+                          .filter(StorageReservation.company_id == company_id,
+                                  StorageReservation.expires_at > now).scalar() or 0)
+        cloud_reserved = (db.session.query(func.coalesce(func.sum(UploadTransfer.file_size), 0))
+                          .filter(UploadTransfer.company_id == company_id,
+                                  UploadTransfer.status.in_(("starting", "uploading")),
+                                  UploadTransfer.expires_at > now).scalar() or 0)
+    return local_reserved + cloud_reserved
 
 
 def company_storage_limit_bytes(company, subscription=None):
@@ -1337,15 +1690,8 @@ def reserve_company_storage(company_id, file_size, *, replacing_size=0):
     ).delete(synchronize_session=False)
     limit = company_storage_limit_bytes(company)
     used = company_storage_bytes(company.id)
-    local_reserved = (db.session.query(func.coalesce(func.sum(StorageReservation.file_size), 0))
-                      .filter(StorageReservation.company_id == company.id,
-                              StorageReservation.expires_at > now).scalar() or 0)
-    cloud_reserved = (db.session.query(func.coalesce(func.sum(UploadTransfer.file_size), 0))
-                      .filter(UploadTransfer.company_id == company.id,
-                              UploadTransfer.status.in_(("starting", "uploading")),
-                              UploadTransfer.expires_at > now).scalar() or 0)
     reserved_size = max(0, file_size - max(0, replacing_size))
-    if not limit or used + local_reserved + cloud_reserved + reserved_size > limit:
+    if not limit or used + company_reserved_bytes(company.id, now) + reserved_size > limit:
         db.session.rollback()
         raise ValueError("The upload would exceed the company storage allowance.")
     reservation = StorageReservation(
@@ -1407,6 +1753,15 @@ def aggregate_company_storage(company_ids):
 def save_upload(file_storage, *, replacing_size=0):
     """Save an uploaded file safely and return (filename, size, sha256)."""
     original = safe_name(file_storage.filename)
+    try:
+        head_stream = file_storage.stream
+        head_start = head_stream.tell()
+        head = head_stream.read(UPLOAD_HEAD_BYTES)
+        head_stream.seek(head_start)
+    except (AttributeError, OSError, ValueError) as exc:
+        raise ValueError("The upload could not be read.") from exc
+    if not upload_signature_ok(extension(original), head):
+        raise ValueError(f"This file does not match its .{extension(original) or 'unknown'} type, so it was blocked.")
     filename = unique_filename(original)
     destination = UPLOAD_DIR / filename
     company_id = None
@@ -1460,7 +1815,8 @@ def save_upload(file_storage, *, replacing_size=0):
 
 PROJECT_MODELS = (Flight, ProjectFile, ProjectAccess, ProjectSiteMap, ProjectPhotoReference,
                   ProjectPhotoAnnotation, ProjectPinnedPhoto, ProjectSiteSetup, ProjectFlightPath, ProjectMapPin,
-                  WalkthroughSheet, WalkthroughModel, WalkthroughSession)
+                  WalkthroughSheet, WalkthroughModel, WalkthroughSession, MediaVideo, ProjectScan,
+                  ProjectUtilityLine)
 
 
 def company_project_names(company_id):
@@ -1526,6 +1882,79 @@ def viewer_access_active(access):
                 and (not access.expires_at or access.expires_at > now_utc()))
 
 
+def share_allow_list(access):
+    """Lower-cased allow-list of emails permitted to open a share with Google."""
+    if not access or not access.client_emails:
+        return []
+    return [e.strip().lower() for e in access.client_emails.replace("\n", ",").split(",") if e.strip()]
+
+
+def google_oauth_enabled():
+    """True when a Google OAuth client is configured, so viewers can sign in
+    with Google instead of confirming an emailed one-time code."""
+    return bool(os.environ.get("GOOGLE_OAUTH_CLIENT_ID", "").strip()
+                and os.environ.get("GOOGLE_OAUTH_CLIENT_SECRET", "").strip())
+
+
+def _google_verified_email(code, redirect_uri):
+    """Exchange a Google authorization code for the signed-in account's verified
+    email address (lower-cased), or None if it is missing or unverified."""
+    data = urlencode({
+        "code": code,
+        "client_id": os.environ["GOOGLE_OAUTH_CLIENT_ID"].strip(),
+        "client_secret": os.environ["GOOGLE_OAUTH_CLIENT_SECRET"].strip(),
+        "redirect_uri": redirect_uri,
+        "grant_type": "authorization_code",
+    }).encode()
+    token_req = URLRequest("https://oauth2.googleapis.com/token", data=data,
+                           headers={"Content-Type": "application/x-www-form-urlencoded"})
+    with urlopen(token_req, timeout=15) as resp:
+        payload = json.loads(resp.read().decode())
+    access_token = payload.get("access_token")
+    if not access_token:
+        return None
+    info_req = URLRequest("https://openidconnect.googleapis.com/v1/userinfo",
+                          headers={"Authorization": f"Bearer {access_token}"})
+    with urlopen(info_req, timeout=15) as resp:
+        info = json.loads(resp.read().decode())
+    email = (info.get("email") or "").strip().lower()
+    return email if email and info.get("email_verified") else None
+
+
+def _email_optout_token(email):
+    normalized = (email or "").strip().lower().encode()
+    sig = hmac.new(app.config["SECRET_KEY"].encode(), normalized, hashlib.sha256).hexdigest()[:32]
+    return normalized.hex() + "." + sig
+
+
+def _email_from_optout_token(token):
+    try:
+        hex_email, sig = token.rsplit(".", 1)
+        email = bytes.fromhex(hex_email).decode().strip().lower()
+    except (ValueError, UnicodeDecodeError):
+        return None
+    if not email:
+        return None
+    expected = hmac.new(app.config["SECRET_KEY"].encode(), email.encode(), hashlib.sha256).hexdigest()[:32]
+    return email if hmac.compare_digest(sig, expected) else None
+
+
+def email_opted_out(email):
+    return bool(email) and EmailOptOut.query.filter_by(email=email.strip().lower()).first() is not None
+
+
+def email_unsubscribe_url(email):
+    base = (app.config.get("PUBLIC_APP_URL") or "https://app.captureiv.com").rstrip("/")
+    return f"{base}/email/unsubscribe/{_email_optout_token(email)}"
+
+
+def email_footer(recipient):
+    support = os.environ.get("LEGAL_CONTACT_EMAIL", "").strip() or "support@captureiv.com"
+    return ("\n\n-- \nCapture IV · " + support + "\n"
+            "Don't want non-essential email from Capture IV? Opt out here: "
+            + email_unsubscribe_url(recipient))
+
+
 def normalize_client_emails(value):
     recipients = []
     for entry in re.split(r"[\s,;]+", str(value or "").strip()):
@@ -1543,34 +1972,62 @@ def normalize_client_emails(value):
 
 def send_project_access_code_email(access, recipients, code, *, previous_message_id=""):
     """Send the new project code as a threaded message to configured recipients."""
+    recipients = [r for r in (recipients or []) if not email_opted_out(r)]
     if not recipients:
         return None
     host = os.environ.get("SMTP_HOST", "").strip()
     if not host:
         return None
     origin = app.config.get("PUBLIC_APP_URL", "").rstrip("/") or "https://app.captureiv.com"
-    message = EmailMessage()
-    message["Subject"] = f"Weekly project access code — {access.project}"
-    message["From"] = os.environ.get("MAIL_FROM", "Capture IV <no-reply@captureiv.com>")
-    message["To"] = "undisclosed-recipients:;"
-    message["Bcc"] = ", ".join(recipients)
-    message["Message-ID"] = make_msgid(domain="captureiv.com")
-    if previous_message_id:
-        message["In-Reply-To"] = previous_message_id
-        message["References"] = previous_message_id
-    message.set_content(
-        f"Your weekly access code for {access.project} is {code}.\n\n"
-        f"Open the project link and enter this code: {origin}/share/{access.share_token}\n\n"
-        "This code changes weekly. This message is part of your existing project-access email thread. "
-        "If you did not expect this message, contact your project administrator."
-    )
+    body = (f"Your weekly access code for {access.project} is {code}.\n\n"
+            f"Open the project link and enter this code: {origin}/share/{access.share_token}\n\n"
+            "This code changes weekly. If you did not expect this message, contact your project administrator.")
+    last_message_id = ""
     with smtplib.SMTP(host, int(os.environ.get("SMTP_PORT", "587")), timeout=15) as server:
         server.starttls()
         username, password = os.environ.get("SMTP_USERNAME", ""), os.environ.get("SMTP_PASSWORD", "")
         if username:
             server.login(username, password)
-        server.send_message(message)
-    return message["Message-ID"]
+        # Send one message per recipient (private) so each gets its own
+        # one-click unsubscribe link.
+        for recipient in recipients:
+            message = EmailMessage()
+            message["Subject"] = f"Weekly project access code — {clean_line(access.project, 160)}"
+            message["From"] = os.environ.get("MAIL_FROM", "Capture IV <no-reply@captureiv.com>")
+            message["To"] = recipient
+            message["Message-ID"] = make_msgid(domain="captureiv.com")
+            message["List-Unsubscribe"] = f"<{email_unsubscribe_url(recipient)}>"
+            if previous_message_id:
+                message["In-Reply-To"] = previous_message_id
+                message["References"] = previous_message_id
+            message.set_content(body + email_footer(recipient))
+            server.send_message(message)
+            last_message_id = message["Message-ID"]
+    return last_message_id
+
+
+def send_share_invites(access, emails):
+    """Email newly allow-listed clients an invitation with the project link and
+    access code. Opted-out addresses are skipped. Returns the number sent."""
+    origin = app.config.get("PUBLIC_APP_URL", "").rstrip("/") or "https://app.captureiv.com"
+    link = f"{origin}/share/{access.share_token}"
+    how = ("Open the link and enter the access code below"
+           + (", or continue with Google using this email address." if google_oauth_enabled()
+              else "."))
+    sent = 0
+    for email in emails:
+        if email_opted_out(email):
+            continue
+        body = (f"You've been given access to the {access.project} project on Capture IV.\n\n"
+                f"Open the project viewer:\n{link}\n\n"
+                f"Access code: {access.access_keyword}\n\n"
+                f"{how}")
+        try:
+            if send_account_email(email, f"You've been invited to {access.project} on Capture IV", body):
+                sent += 1
+        except Exception:
+            app.logger.exception("Share invite email failed")
+    return sent
 
 
 def parse_datetime(value):
@@ -1611,7 +2068,7 @@ def audit(action, resource_type="", resource_id="", detail=""):
             resource_type=resource_type,
             resource_id=str(resource_id),
             detail=detail[:4000],
-            ip_address=(request.headers.get("X-Forwarded-For", request.remote_addr) or "")[:80],
+            ip_address=(request.remote_addr or "")[:80],
         )
         db.session.add(entry)
         db.session.commit()
@@ -1643,7 +2100,12 @@ def migrate_sqlite():
                             SchemaMigration(revision=SITE_BOUNDARY_SCHEMA_REVISION),
                             SchemaMigration(revision=PROJECT_CODE_EMAIL_SCHEMA_REVISION),
                             SchemaMigration(revision=WALKTHROUGH_SCHEMA_REVISION),
-                            SchemaMigration(revision=WALKTHROUGH_CAPTURE_SCHEMA_REVISION)])
+                            SchemaMigration(revision=WALKTHROUGH_CAPTURE_SCHEMA_REVISION),
+                            SchemaMigration(revision=SHARE_KEYWORD_SCHEMA_REVISION),
+                            SchemaMigration(revision=EMAIL_OPTOUT_SCHEMA_REVISION),
+                            SchemaMigration(revision=SHARE_LINK_CODE_SCHEMA_REVISION),
+                            SchemaMigration(revision=MEDIA_LIBRARY_SCHEMA_REVISION),
+                            SchemaMigration(revision=PROJECT_SCAN_SCHEMA_REVISION)])
         db.session.commit()
         return
     if "schema_migration" in existing_tables and db.session.get(SchemaMigration, CURRENT_SCHEMA_REVISION):
@@ -1663,9 +2125,17 @@ def migrate_sqlite():
         apply_demo_workspace_schema_migration()
         apply_site_boundary_migration()
         apply_site_boundary_name_migration()
+        apply_site_image_bounds_migration()
+        apply_share_tabs_migration()
         apply_project_code_email_migration()
+        apply_share_keyword_migration()
+        apply_email_optout_migration()
+        apply_share_link_code_migration()
         apply_walkthrough_migration()
         apply_walkthrough_capture_migration()
+        apply_media_library_migration()
+        apply_project_scan_migration()
+        apply_utility_lines_migration()
         return
 
     timestamp_type = migration_timestamp_type()
@@ -1691,7 +2161,11 @@ def migrate_sqlite():
         },
         "project_access": {"company_id": "INTEGER", "allow_overview": bool_false,
                            "allow_media": bool_false, "allow_documents": bool_false,
+                           "allow_flight_scans": bool_true, "allow_walkthrough": bool_true,
                            "client_emails": "TEXT NOT NULL DEFAULT ''",
+                           "access_keyword": "VARCHAR(80) NOT NULL DEFAULT ''",
+                           "access_mode": "VARCHAR(10) NOT NULL DEFAULT 'email'",
+                           "code_attempts": "INTEGER NOT NULL DEFAULT 0",
                            "code_email_message_id": "VARCHAR(255) NOT NULL DEFAULT ''",
                            "last_code_email_at": timestamp_type},
         "project_site_map": {"company_id": "INTEGER", "file_size": "BIGINT NOT NULL DEFAULT 0"},
@@ -1770,9 +2244,17 @@ def migrate_sqlite():
     apply_billing_period_start_migration()
     apply_site_boundary_migration()
     apply_site_boundary_name_migration()
+    apply_site_image_bounds_migration()
+    apply_share_tabs_migration()
     apply_project_code_email_migration()
+    apply_share_keyword_migration()
+    apply_email_optout_migration()
+    apply_share_link_code_migration()
     apply_walkthrough_migration()
     apply_walkthrough_capture_migration()
+    apply_media_library_migration()
+    apply_project_scan_migration()
+    apply_utility_lines_migration()
 
 
 def apply_enterprise_schema_migration():
@@ -2017,7 +2499,90 @@ def apply_site_boundary_name_migration():
             ))
     if not db.session.get(SchemaMigration, SITE_BOUNDARY_NAME_SCHEMA_REVISION):
         db.session.add(SchemaMigration(revision=SITE_BOUNDARY_NAME_SCHEMA_REVISION))
-        db.session.commit()
+    db.session.commit()  # never leave the ALTER's table lock open for later migrations
+
+
+def apply_site_image_bounds_migration():
+    """Store the site image placement with the project so every browser and client sees the same alignment."""
+    tables = set(inspect(db.engine).get_table_names())
+    if "project_site_setup" in tables:
+        columns = {column["name"] for column in inspect(db.engine).get_columns("project_site_setup")}
+        if "image_bounds_json" not in columns:
+            db.session.execute(text(
+                'ALTER TABLE "project_site_setup" ADD COLUMN "image_bounds_json" TEXT NOT NULL DEFAULT \'\''
+            ))
+    if not db.session.get(SchemaMigration, SITE_IMAGE_BOUNDS_SCHEMA_REVISION):
+        db.session.add(SchemaMigration(revision=SITE_IMAGE_BOUNDS_SCHEMA_REVISION))
+    db.session.commit()
+
+
+def apply_share_tabs_migration():
+    """Let admins pick which viewer tabs each client share shows. Existing shares
+    keep what they showed before: all three tabs followed allow_media."""
+    tables = set(inspect(db.engine).get_table_names())
+    if "project_access" in tables:
+        columns = {column["name"] for column in inspect(db.engine).get_columns("project_access")}
+        for name in ("allow_flight_scans", "allow_walkthrough"):
+            if name not in columns:
+                db.session.execute(text(
+                    f'ALTER TABLE "project_access" ADD COLUMN "{name}" {migration_boolean_column(default=True)}'
+                ))
+        if not db.session.get(SchemaMigration, SHARE_TABS_SCHEMA_REVISION):
+            db.session.execute(text(
+                'UPDATE "project_access" SET "allow_flight_scans" = "allow_media", "allow_walkthrough" = "allow_media"'
+            ))
+    if not db.session.get(SchemaMigration, SHARE_TABS_SCHEMA_REVISION):
+        db.session.add(SchemaMigration(revision=SHARE_TABS_SCHEMA_REVISION))
+    db.session.commit()
+
+
+def apply_share_keyword_migration():
+    """Add the custom share keyword column and the one-time-code table for
+    email-restricted project shares."""
+    if db.session.get(SchemaMigration, SHARE_KEYWORD_SCHEMA_REVISION):
+        return
+    tables = set(inspect(db.engine).get_table_names())
+    if "project_access" in tables:
+        columns = {column["name"] for column in inspect(db.engine).get_columns("project_access")}
+        if "access_keyword" not in columns:
+            db.session.execute(text(
+                'ALTER TABLE "project_access" ADD COLUMN "access_keyword" VARCHAR(80) NOT NULL DEFAULT \'\''
+            ))
+    # Commit before create_all: it runs on a separate connection, and the new
+    # share_access_otp table references project_access. On PostgreSQL an
+    # uncommitted ALTER here would block that CREATE TABLE forever.
+    db.session.commit()
+    db.create_all()  # creates share_access_otp if it does not exist yet
+    db.session.add(SchemaMigration(revision=SHARE_KEYWORD_SCHEMA_REVISION))
+    db.session.commit()
+
+
+def apply_email_optout_migration():
+    """Create the email opt-out table used for unsubscribe handling."""
+    if db.session.get(SchemaMigration, EMAIL_OPTOUT_SCHEMA_REVISION):
+        return
+    db.create_all()  # creates email_opt_out if it does not exist yet
+    db.session.add(SchemaMigration(revision=EMAIL_OPTOUT_SCHEMA_REVISION))
+    db.session.commit()
+
+
+def apply_share_link_code_migration():
+    """Add the share access-mode and code-attempt columns for link+code shares."""
+    if db.session.get(SchemaMigration, SHARE_LINK_CODE_SCHEMA_REVISION):
+        return
+    tables = set(inspect(db.engine).get_table_names())
+    if "project_access" in tables:
+        columns = {column["name"] for column in inspect(db.engine).get_columns("project_access")}
+        if "access_mode" not in columns:
+            db.session.execute(text(
+                'ALTER TABLE "project_access" ADD COLUMN "access_mode" VARCHAR(10) NOT NULL DEFAULT \'email\''
+            ))
+        if "code_attempts" not in columns:
+            db.session.execute(text(
+                'ALTER TABLE "project_access" ADD COLUMN "code_attempts" INTEGER NOT NULL DEFAULT 0'
+            ))
+    db.session.add(SchemaMigration(revision=SHARE_LINK_CODE_SCHEMA_REVISION))
+    db.session.commit()
 
 
 def apply_project_code_email_migration():
@@ -2074,6 +2639,52 @@ def apply_walkthrough_capture_migration():
     db.session.commit()
 
 
+def ensure_media_stream_columns():
+    """Add the Cloudflare Stream columns to media_video when an earlier build created it without them."""
+    columns = {column["name"] for column in inspect(db.engine).get_columns("media_video")}
+    timestamp = migration_timestamp_type()
+    for name, ddl in (("stream_uid", "VARCHAR(64) NOT NULL DEFAULT ''"), ("stream_status", "VARCHAR(20) NOT NULL DEFAULT ''"),
+                      ("stream_host", "VARCHAR(160) NOT NULL DEFAULT ''"), ("stream_token", "TEXT NOT NULL DEFAULT ''"),
+                      ("stream_token_expires", timestamp), ("stream_checked_at", timestamp)):
+        if name not in columns:
+            db.session.execute(text(f'ALTER TABLE "media_video" ADD COLUMN "{name}" {ddl}'))
+    db.session.commit()
+
+
+def apply_media_library_migration():
+    """Create the media library tables (additive only)."""
+    if db.session.get(SchemaMigration, MEDIA_LIBRARY_SCHEMA_REVISION):
+        if "media_video" in set(inspect(db.engine).get_table_names()):
+            ensure_media_stream_columns()
+        return
+    # Commit first: create_all runs on its own connection and must not wait on this session.
+    db.session.commit()
+    db.metadata.create_all(db.engine, tables=[model.__table__ for model in (MediaVideo, MediaShare)])
+    ensure_media_stream_columns()
+    db.session.add(SchemaMigration(revision=MEDIA_LIBRARY_SCHEMA_REVISION))
+    db.session.commit()
+
+
+def apply_project_scan_migration():
+    """Create the project_scan table (additive only)."""
+    if db.session.get(SchemaMigration, PROJECT_SCAN_SCHEMA_REVISION):
+        return
+    db.session.commit()  # create_all uses its own connection; don't hold locks it would wait on
+    db.metadata.create_all(db.engine, tables=[ProjectScan.__table__])
+    db.session.add(SchemaMigration(revision=PROJECT_SCAN_SCHEMA_REVISION))
+    db.session.commit()
+
+
+def apply_utility_lines_migration():
+    """Create the project_utility_line table (additive only)."""
+    if db.session.get(SchemaMigration, UTILITY_LINES_SCHEMA_REVISION):
+        return
+    db.session.commit()
+    db.metadata.create_all(db.engine, tables=[ProjectUtilityLine.__table__])
+    db.session.add(SchemaMigration(revision=UTILITY_LINES_SCHEMA_REVISION))
+    db.session.commit()
+
+
 def apply_basic_plan_defaults():
     """Apply the approved Basic entitlements once, without touching Enterprise."""
     if db.session.get(SchemaMigration, BASIC_PLAN_SCHEMA_REVISION):
@@ -2122,7 +2733,72 @@ def index():
             session["viewer_token"] = access.share_token
             return redirect(url_for("shared_project", token=access.share_token))
         flash("That project code was not recognized. Check the four letters and try again.", "error")
-    return render_template("access.html")
+        return render_template("access.html")
+    # The bare app address no longer shows the old 4-letter code page: signed-in
+    # users go to their workspace, everyone else to the marketing homepage.
+    # Clients open projects from their /share/<token> link.
+    if current_user.is_authenticated:
+        return redirect(url_for("platform_owner_dashboard" if current_user.platform_owner else "dashboard"))
+    return redirect(app.config.get("MARKETING_SITE_URL") or "https://captureiv.com")
+
+
+# Public "Try live demo": one sample project anyone can open without a code.
+PUBLIC_DEMO_COMPANY = "Capture IV Live Demo"
+PUBLIC_DEMO_PROJECT = "Riverside Commons"
+
+
+PUBLIC_DEMO_OWNER_EMAIL = "live-demo@captureiv.invalid"
+
+
+def public_demo_company():
+    """The seeded live-demo company: is_demo, and its only member is the seed's disabled demo account."""
+    owner = User.query.filter_by(username=PUBLIC_DEMO_OWNER_EMAIL).first()
+    if not owner:
+        return None
+    membership = CompanyMembership.query.filter_by(user_id=owner.id).first()
+    company = db.session.get(Company, membership.company_id) if membership else None
+    if (not company or not company.is_demo or company.name != PUBLIC_DEMO_COMPANY
+            or CompanyMembership.query.filter_by(company_id=company.id).count() != 1):
+        return None
+    return company
+
+
+def public_demo_access():
+    company = public_demo_company()
+    if not company or company.status != "active":
+        return None
+    access = ProjectAccess.query.filter_by(company_id=company.id, project=PUBLIC_DEMO_PROJECT).first()
+    return access if viewer_access_active(access) else None
+
+
+def is_public_demo(access):
+    demo = public_demo_access()
+    return bool(demo and access and demo.id == access.id)
+
+
+@app.route("/demo", methods=["GET", "POST"])
+def public_demo():
+    """Open the sample project in the read-only client viewer; no account or code needed."""
+    g.allow_public_viewer_scope = True
+    access = public_demo_access()
+    if not access:
+        flash("The live demo is being refreshed. Please try again shortly.", "info")
+        return redirect(url_for("login"))
+    # This browser keeps one unlocked client share. If another one is open, switching is a
+    # deliberate button press (a POST with the CSRF token), never a link from another site.
+    other = (ProjectAccess.query.filter_by(share_token=session.get("viewer_token")).first()
+             if session.get("viewer_token") else None)
+    if (request.method == "GET" and other and other.id != access.id and viewer_access_active(other)
+            and session.get("viewer_code") == other.code):
+        return render_template("demo_switch.html")
+    session["viewer_code"] = access.code
+    session["viewer_token"] = access.share_token
+    latest = (Flight.query.filter_by(company_id=access.company_id, project=access.project)
+              .order_by(Flight.date.desc()).first())
+    args = {"token": access.share_token, "tab": "map"}
+    if latest:
+        args["date"] = latest.date.isoformat()
+    return redirect(url_for("shared_project", **args))
 
 
 @app.route("/share/<token>", methods=["GET", "POST"])
@@ -2132,25 +2808,135 @@ def shared_project(token):
     if not viewer_access_active(access):
         abort(404)
     drone_viewer = company_feature_enabled("flight_scans", access.company_id)
-    walkthrough_viewer = bool(access.allow_media and company_service_enabled("walkthrough", access.company_id))
+    walkthrough_viewer = bool(access.allow_walkthrough and company_service_enabled("walkthrough", access.company_id))
     if not drone_viewer and not walkthrough_viewer:
         abort(404)
-    if request.method == "POST":
-        submitted = re.sub(r"[^A-Z]", "", request.form.get("code", "").upper())[:4]
-        if len(submitted) != 4 or not secrets.compare_digest(submitted, access.code):
-            flash("That project code was not recognized. Check the four letters and try again.", "error")
-            return render_template("access.html", share_token=token,
-                                   next_tab=request.form.get("next_tab", "map"), project_name=access.project)
-        session["viewer_code"] = access.code
-        session["viewer_token"] = access.share_token
-        return redirect(url_for("shared_project", token=token,
-                                tab=request.form.get("next_tab", "map")))
-    if session.get("viewer_code") != access.code or session.get("viewer_token") != access.share_token:
-        return render_template("access.html", share_token=token,
-                               next_tab=request.args.get("tab", "map"), project_name=access.project)
+    already_in = (session.get("viewer_token") == access.share_token
+                  and session.get("viewer_code") == access.code)
+    allow_list = share_allow_list(access)
+    # Every share offers the same two ways in: the access code the admin set
+    # (link + code), and — when configured and the share has an allow-list —
+    # "Continue with Google" for an approved address.
+    google_enabled = google_oauth_enabled() and bool(allow_list)
+    next_tab = request.values.get("next_tab") or request.args.get("tab", "map")
+    locked = (access.code_attempts or 0) >= 5
+    # The admin-set access code; fall back to the legacy 4-letter code so old
+    # links keep working until they are reissued.
+    expected_code = access.access_keyword or access.code
+
+    def _gate():
+        return render_template("access.html", share_token=token, next_tab=next_tab,
+                               project_name=access.project, code_gate=True,
+                               google_enabled=google_enabled, locked=locked)
+
+    if request.method == "POST" and not already_in:
+        submitted = request.form.get("code", "").strip()
+        if "@" in submitted:
+            # A project admin or team member typed their account email instead of a
+            # client access code — route them straight to the team sign-in. Access
+            # codes never contain "@", so this can't swallow a real code, it works
+            # even when the link is locked, and it redirects on any email shape (not
+            # only known accounts) so the gate never reveals which emails have logins.
+            return redirect(url_for("login"))
+        if locked:
+            flash("This link is locked after too many incorrect codes. Ask the project team for a new link.", "error")
+            return _gate()
+        if (submitted and expected_code
+                and secrets.compare_digest(submitted.casefold(), expected_code.casefold())):
+            if access.code_attempts:
+                access.code_attempts = 0
+                db.session.commit()
+            session["viewer_code"] = access.code
+            session["viewer_token"] = access.share_token
+            return redirect(url_for("shared_project", token=token, tab=next_tab))
+        access.code_attempts = (access.code_attempts or 0) + 1
+        db.session.commit()
+        remaining = max(0, 5 - access.code_attempts)
+        locked = remaining == 0
+        if remaining:
+            flash(f"That code was not recognized. {remaining} tr{'y' if remaining == 1 else 'ies'} left "
+                  "before this link locks.", "error")
+        else:
+            flash("This link is now locked after too many incorrect codes. Ask the project team for a new link.", "error")
+        return _gate()
+
+    if not already_in:
+        return _gate()
     if walkthrough_viewer and (not drone_viewer or request.args.get("tab") == "walkthrough"):
         return redirect(url_for("walkthrough.shared", token=token))
     return render_project_view(access)
+
+
+@app.get("/share/<token>/google")
+def share_google_start(token):
+    """Begin Google sign-in for an email-restricted share."""
+    g.allow_public_viewer_scope = True
+    access = ProjectAccess.query.filter_by(share_token=token).first()
+    if (not viewer_access_active(access) or not google_oauth_enabled()
+            or not share_allow_list(access)):
+        abort(404)
+    state = secrets.token_urlsafe(24)
+    session["google_share_state"] = state
+    session["google_share_token"] = token
+    session["google_share_tab"] = request.args.get("tab", "map")
+    params = urlencode({
+        "client_id": os.environ["GOOGLE_OAUTH_CLIENT_ID"].strip(),
+        "redirect_uri": absolute_app_url("share_google_callback"),
+        "response_type": "code",
+        "scope": "openid email",
+        "state": state,
+        "access_type": "online",
+        "prompt": "select_account",
+    })
+    return redirect("https://accounts.google.com/o/oauth2/v2/auth?" + params)
+
+
+@app.get("/share/google/callback")
+def share_google_callback():
+    """Finish Google sign-in: grant access only when the verified Google email
+    is on the share's allow-list."""
+    g.allow_public_viewer_scope = True
+    token = session.get("google_share_token", "")
+    expected_state = session.pop("google_share_state", None)
+    tab = session.pop("google_share_tab", "map")
+    session.pop("google_share_token", None)
+    state = request.args.get("state", "")
+    if (not google_oauth_enabled() or not token or not expected_state
+            or not secrets.compare_digest(state, expected_state)):
+        abort(400)
+    access = ProjectAccess.query.filter_by(share_token=token).first()
+    if not viewer_access_active(access):
+        abort(404)
+    if request.args.get("error") or not request.args.get("code"):
+        flash("Google sign-in was cancelled. Use the access code, or try again.", "error")
+        return redirect(url_for("shared_project", token=token))
+    try:
+        email = _google_verified_email(request.args["code"], absolute_app_url("share_google_callback"))
+    except Exception:
+        app.logger.exception("Google share sign-in failed")
+        flash("Could not complete Google sign-in. Use the access code, or try again.", "error")
+        return redirect(url_for("shared_project", token=token))
+    if email and email in share_allow_list(access):
+        session["viewer_code"] = access.code
+        session["viewer_token"] = access.share_token
+        session["viewer_email"] = email
+        return redirect(url_for("shared_project", token=token, tab=tab))
+    flash("That Google account is not on the approved list for this project.", "error")
+    return redirect(url_for("shared_project", token=token))
+
+
+@app.route("/email/unsubscribe/<token>", methods=["GET", "POST"])
+def email_unsubscribe(token):
+    """Let any email recipient opt out of non-essential Capture IV email."""
+    email = _email_from_optout_token(token)
+    if not email:
+        abort(404)
+    done = EmailOptOut.query.filter_by(email=email).first() is not None
+    if request.method == "POST" and not done:
+        db.session.add(EmailOptOut(email=email))
+        db.session.commit()
+        done = True
+    return render_template("unsubscribe.html", email=email, done=done)
 
 
 @app.get("/project/<code>")
@@ -2172,8 +2958,10 @@ def render_project_view(access):
     all_flight_paths = ProjectFlightPath.query.filter_by(
         project=access.project, company_id=access.company_id
     ).order_by(ProjectFlightPath.date, ProjectFlightPath.created_at).all()
+    scans_by_date = project_scans_blueprint.client_scans_by_date(access)
     dates = sorted(
-        {f.date for f in flights} | {path.date for path in all_flight_paths},
+        {f.date for f in flights} | {path.date for path in all_flight_paths}
+        | {date.fromisoformat(day) for day in scans_by_date},
         reverse=True,
     )
     selected_date = parse_date(request.args.get("date"))
@@ -2252,33 +3040,47 @@ def render_project_view(access):
     flight_path_data = flight_paths_by_date.get(selected_date.isoformat(), [])
     selected_id = request.args.get("flight", type=int)
     selected_flight = next((f for f in day_flights if f.id == selected_id), None) or (day_flights[0] if day_flights else None)
-    tab = request.args.get("tab", "media")
-    # Client access permits viewing and downloading assigned media and site maps.
-    # It never grants document, account, billing, or editing access.
+    tab = request.args.get("tab", "map")
+    # Client access gates each view. The admin picks the tabs per share: Flight Scans
+    # (allow_flight_scans), Media (allow_media), Site walkthrough (allow_walkthrough); Overview/timeline require
+    # allow_overview; Documents require allow_documents and the documents feature.
+    # It never grants account, billing, or editing access.
     permissions = set()
-    if access.allow_media:
+    drone_viewer = company_feature_enabled("flight_scans", access.company_id)
+    walkthrough_viewer = bool(access.allow_walkthrough and company_service_enabled("walkthrough", access.company_id))
+    if access.allow_flight_scans and drone_viewer:
+        permissions.add("map")
+    if access.allow_media and drone_viewer:
         permissions.add("media")
-        if company_feature_enabled("site_maps", access.company_id):
-            permissions.add("map")
-        if company_feature_enabled("photos", access.company_id):
-            permissions.add("photos")
+    if access.allow_overview:
+        permissions.update({"overview", "timeline"})
+    if access.allow_documents and company_feature_enabled("documents", access.company_id):
+        permissions.add("documents")
+    walkthrough_link = url_for("walkthrough.shared", token=token) if walkthrough_viewer else ""
     if tab not in permissions:
         if not permissions:
+            if walkthrough_link:
+                return redirect(walkthrough_link)
             abort(403)
-        return redirect(url_for("shared_project", token=token, tab="media"))
-    return render_template("project_view.html", project=access.project, code=access.code, share_token=token,
+        return redirect(url_for("shared_project", token=token,
+                                tab=("map" if "map" in permissions else sorted(permissions)[0])))
+    return render_template("project_view.html", project=access.project, code=access.access_keyword or access.code, share_token=token,
+                           public_demo=is_public_demo(access),
                            flights=flights, day_flights=day_flights, dates=dates, docs=docs,
+                           media_areas=sorted({f.area for f in flights if f.area}),
                            selected_date=selected_date, selected_flight=selected_flight, tab=tab,
+                           permissions=permissions,
                            site_map=site_map, photo_reference=photo_reference, site_reference=site_reference,
                            map_pins=map_pins, map_pin_data=map_pin_data, photo_pin_data=photo_pin_data,
                            photo_area_data=photo_area_data,
                            site_setup=site_setup, flight_paths=flight_path_data,
+                           utility_data=project_utility_data(access.project, access.company_id), utility_types=UTILITY_TYPES,
                            flight_paths_by_date=flight_paths_by_date,
+                           scans_by_date=scans_by_date,
                            compare_date=compare_date,
                            google_maps_api_key=app.config.get("GOOGLE_MAPS_API_KEY", ""),
                            map_default_center=request_geo_center(),
-                           walkthrough_url=url_for("walkthrough.shared", token=token)
-                               if access.allow_media and company_service_enabled("walkthrough", access.company_id) else "")
+                           walkthrough_url=walkthrough_link)
 
 
 @app.route("/login", methods=["GET", "POST"])
@@ -2289,6 +3091,8 @@ def login():
         username = request.form.get("username", "").strip().lower()
         password = request.form.get("password", "")
         user = User.query.filter(or_(User.username == username, User.email == username)).first()
+        if not user:
+            check_password_hash(DUMMY_PASSWORD_HASH, password)  # equal timing for unknown accounts
         if user and user.check_password(password):
             membership = CompanyMembership.query.filter_by(user_id=user.id).first()
             pending_subscription = None
@@ -2318,10 +3122,11 @@ def send_account_email(recipient, subject, body):
     if not host:
         return False
     message = EmailMessage()
-    message["Subject"] = subject
+    message["Subject"] = clean_line(subject, 250)
     message["From"] = os.environ.get("MAIL_FROM", "Capture IV <no-reply@captureiv.com>")
     message["To"] = recipient
-    message.set_content(body)
+    message["List-Unsubscribe"] = f"<{email_unsubscribe_url(recipient)}>"
+    message.set_content(body + email_footer(recipient))
     port = int(os.environ.get("SMTP_PORT", "587"))
     with smtplib.SMTP(host, port, timeout=15) as server:
         server.starttls()
@@ -2331,6 +3136,120 @@ def send_account_email(recipient, subject, body):
             server.login(username, password)
         server.send_message(message)
     return True
+
+
+VERIFY_CODE_MINUTES = 30
+VERIFY_CODE_MAX_FAILURES = 5
+
+
+def verify_code_hash(user_id, code):
+    """Keyed hash of a 6-digit sign-up code, scoped to one user."""
+    return hashlib.sha256(f"{app.config['SECRET_KEY']}:verify-code:{user_id}:{code}".encode()).hexdigest()
+
+
+def issue_email_verification(user):
+    """Replace any open verification link/code for this user. Returns (link, code)."""
+    EmailActionToken.query.filter_by(user_id=user.id, purpose="verify_email", used_at=None).update(
+        {"used_at": now_utc()}, synchronize_session=False)
+    # Old codes are removed (not just closed) so a repeated code can never clash with the unique hash.
+    EmailActionToken.query.filter_by(user_id=user.id, purpose="verify_code").delete(synchronize_session=False)
+    raw_token = secrets.token_urlsafe(32)
+    code = f"{secrets.randbelow(10 ** 6):06d}"
+    db.session.add_all([
+        EmailActionToken(user_id=user.id, token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
+                         purpose="verify_email", expires_at=now_utc() + timedelta(hours=24)),
+        EmailActionToken(user_id=user.id, token_hash=verify_code_hash(user.id, code),
+                         purpose="verify_code", expires_at=now_utc() + timedelta(minutes=VERIFY_CODE_MINUTES)),
+    ])
+    return absolute_app_url("verify_email", token=raw_token), code
+
+
+def verification_email_body(display_name, code, verify_url):
+    return (f"Hello {display_name},\n\nYour Capture IV verification code is: {code}\n\n"
+            f"Enter it on the sign-up page within {VERIFY_CODE_MINUTES} minutes to continue to checkout.\n\n"
+            f"Or open this link within 24 hours: {verify_url}\n\n"
+            "Your account will remain pending until subscription billing is confirmed.")
+
+
+def complete_email_verification(user, straight_to_payment=False):
+    """Mark the email verified and return the checkout redirect for the pending subscription.
+    With straight_to_payment (the renewal terms were accepted on the code screen), the browser
+    re-posts the acceptance to checkout, which records consent and opens Stripe."""
+    user.email_verified = True
+    EmailActionToken.query.filter(EmailActionToken.user_id == user.id, EmailActionToken.used_at.is_(None),
+                                  EmailActionToken.purpose.in_(["verify_email", "verify_code"])).update(
+        {"used_at": now_utc()}, synchronize_session=False)
+    membership = CompanyMembership.query.filter_by(user_id=user.id).first()
+    if membership:
+        membership.status = "verified_pending_billing"
+    db.session.commit()
+    pending_subscription = (CompanySubscription.query.filter_by(company_id=membership.company_id)
+                            .order_by(CompanySubscription.id.desc()).first() if membership else None)
+    session["pending_checkout_subscription_id"] = pending_subscription.id if pending_subscription else None
+    session.pop("verify_user_id", None)
+    if straight_to_payment and pending_subscription:
+        terms = subscription_checkout_terms(pending_subscription)
+        if terms["checkout_ready"]:
+            session["billing_review"] = terms["agreement"]
+            return redirect(url_for("subscription_checkout", subscription_id=pending_subscription.id), code=307)
+    flash("Email verified. Continue to secure checkout; access starts only after billing confirmation.", "success")
+    return (redirect(url_for("subscription_checkout", subscription_id=session["pending_checkout_subscription_id"]))
+            if session["pending_checkout_subscription_id"] else redirect(url_for("login")))
+
+
+@app.post("/verify-code")
+def verify_code():
+    """Sign-up continues on the same screen: the 6-digit code from the email verifies it."""
+    email = request.form.get("email", "").strip().lower()[:254]
+    code = re.sub(r"\D", "", request.form.get("code", ""))[:6]
+    user = db.session.get(User, session.get("verify_user_id") or 0)
+    if user and not user.email_verified:
+        failures_key = hashlib.sha256(f"{app.config['SECRET_KEY']}:verify-code-user:{user.id}".encode()).hexdigest()
+        cutoff = now_utc() - timedelta(minutes=VERIFY_CODE_MINUTES)
+        failures = RateLimitEvent.query.filter_by(route="verify-code-user", subject_hash=failures_key).filter(
+            RateLimitEvent.created_at >= cutoff).count()
+        action = (EmailActionToken.query.filter_by(user_id=user.id, purpose="verify_code", used_at=None)
+                  .order_by(EmailActionToken.id.desc()).first())
+        if (failures < VERIFY_CODE_MAX_FAILURES and action and action.expires_at >= now_utc() and len(code) == 6
+                and secrets.compare_digest(action.token_hash, verify_code_hash(user.id, code))):
+            return complete_email_verification(
+                user, straight_to_payment=request.form.get("accept_billing_terms") == "yes")
+        db.session.add(RateLimitEvent(route="verify-code-user", subject_hash=failures_key))
+        if failures + 1 >= VERIFY_CODE_MAX_FAILURES and action:
+            action.used_at = now_utc()
+            message = "Too many incorrect codes. Send a new code and try again."
+        elif action and action.expires_at < now_utc():
+            message = "That code has expired. Send a new code and try again."
+        else:
+            message = "That code is incorrect. Check the latest email and try again."
+        db.session.commit()
+    else:
+        message = "That code is incorrect. Check the latest email and try again."
+    flash(message, "error")
+    sub = pending_signup_subscription(user) if user else None
+    return render_template("registration_pending.html", email=email or (user.email if user else ""),
+                           plan=None, local_verify_url="", email_sent=True,
+                           billing=signup_billing_notice(sub.plan, sub.billing_interval) if sub else None), 400
+
+
+@app.post("/verify-code/resend")
+def resend_verify_code():
+    user = db.session.get(User, session.get("verify_user_id") or 0)
+    email = request.form.get("email", "").strip().lower()[:254]
+    if user and not user.email_verified and user.email:
+        verify_url, code = issue_email_verification(user)
+        db.session.commit()
+        try:
+            send_account_email(user.email, "Your Capture IV verification code",
+                               verification_email_body(user.name or user.email, code, verify_url))
+        except Exception:
+            app.logger.exception("Verification code resend failed")
+        email = user.email
+    flash("A new code has been sent. It replaces the previous code.", "success")
+    sub = pending_signup_subscription(user) if user else None
+    return render_template("registration_pending.html", email=email, plan=None,
+                           local_verify_url="", email_sent=True,
+                           billing=signup_billing_notice(sub.plan, sub.billing_interval) if sub else None)
 
 
 @app.route("/register", methods=["GET", "POST"])
@@ -2354,16 +3273,33 @@ def register():
             flash("Use a password with at least 12 characters.", "error")
         elif password != confirm:
             flash("The passwords do not match.", "error")
-        elif User.query.filter(or_(User.username == email, User.email == email)).first():
-            flash("An account already exists for that email. Sign in or recover the account.", "error")
         elif request.form.get("billing_interval", "monthly") not in {"monthly", "annual"}:
             flash("Choose monthly or annual billing.", "error")
+        elif request.form.get("billing_interval") == "annual" and not annual_billing_enabled():
+            flash("Annual billing isn't available right now. Choose monthly billing.", "error")
         elif (request.form.get("billing_interval") == "annual" and
               (not plan or not plan.annual_amount_cents or not plan.stripe_annual_price_id)):
             flash("Annual billing is not available until its price is approved and configured.", "error")
         elif not plan or not plan.active or plan.custom_pricing:
             flash("Choose an available subscription plan.", "error")
         else:
+            existing_account = User.query.filter(or_(User.username == email, User.email == email)).first()
+            if existing_account:
+                # Uniform response: never reveal whether an email is already
+                # registered. Notify the real owner instead of the submitter, and
+                # return the same pending page a brand-new signup would see.
+                try:
+                    send_account_email(existing_account.email or email, "About your Capture IV account",
+                        "Someone tried to create a Capture IV account with this email address, "
+                        "but an account already exists.\n\n"
+                        f"If this was you, sign in or recover your account: {absolute_app_url('login')}\n\n"
+                        "If this wasn't you, you can ignore this message; no new account was created.")
+                except Exception:
+                    app.logger.exception("Duplicate-registration notice delivery failed")
+                session.pop("verify_user_id", None)
+                return render_template("registration_pending.html", email=email, plan=plan,
+                                       local_verify_url="", email_sent=True,
+                                       billing=signup_billing_notice(plan, request.form.get("billing_interval", "monthly"))), 201
             # Registration starts pending. Email verification alone never grants paid access.
             company = Company(name=company_name, status="pending", storage_limit_bytes=plan.storage_limit_bytes)
             display_name = " ".join(part for part in (first, last) if part).strip() or email.split("@", 1)[0]
@@ -2374,36 +3310,46 @@ def register():
                 db.session.flush()
             except IntegrityError:
                 # A concurrent signup may have passed the earlier duplicate
-                # lookup. Let the database uniqueness constraint arbitrate,
-                # then return the normal duplicate-account message.
+                # lookup. Let the database uniqueness constraint arbitrate, then
+                # return the same uniform pending response without revealing that
+                # the email already has an account.
                 db.session.rollback()
-                flash("An account already exists for that email. Sign in or recover the account.", "error")
-                return render_template("register.html", plans=plans, requested_plan=requested_plan,
-                                       pending_checkout=pending_checkout), 400
+                existing_account = User.query.filter(or_(User.username == email, User.email == email)).first()
+                if existing_account:
+                    try:
+                        send_account_email(existing_account.email or email, "About your Capture IV account",
+                            "Someone tried to create a Capture IV account with this email address, "
+                            "but an account already exists.\n\n"
+                            f"If this was you, sign in or recover your account: {absolute_app_url('login')}\n\n"
+                            "If this wasn't you, you can ignore this message; no new account was created.")
+                    except Exception:
+                        app.logger.exception("Duplicate-registration notice delivery failed")
+                session.pop("verify_user_id", None)
+                return render_template("registration_pending.html", email=email, plan=plan,
+                                       local_verify_url="", email_sent=True,
+                                       billing=signup_billing_notice(plan, request.form.get("billing_interval", "monthly"))), 201
             membership = CompanyMembership(company_id=company.id, user_id=user.id, role="company_admin", status="pending")
             subscription = CompanySubscription(company_id=company.id, plan_id=plan.id, status="pending", billing_interval=request.form.get("billing_interval", "monthly"))
             db.session.add_all([membership, subscription])
-            raw_token = secrets.token_urlsafe(32)
-            token = EmailActionToken(user_id=user.id, token_hash=hashlib.sha256(raw_token.encode()).hexdigest(),
-                                     purpose="verify_email", expires_at=now_utc() + timedelta(hours=24))
-            db.session.add(token)
+            verify_url, verify_code_value = issue_email_verification(user)
             db.session.add(AuditLog(user_id=user.id, action="account_terms_accepted",
                 resource_type="company_registration", resource_id=str(company.id),
                 detail=json.dumps({"terms_version": ACCOUNT_TERMS_VERSION,
                                    "privacy_notice_version": PRIVACY_NOTICE_VERSION,
                                    "accepted_at": now_utc().isoformat()})))
             db.session.commit()
-            verify_url = absolute_app_url("verify_email", token=raw_token)
+            session["verify_user_id"] = user.id
             try:
-                delivered = send_account_email(email, "Verify your Capture IV account",
-                    f"Hello {display_name},\n\nVerify your email within 24 hours: {verify_url}\n\nYour account will remain pending until subscription billing is confirmed.")
+                delivered = send_account_email(email, "Your Capture IV verification code",
+                    verification_email_body(display_name, verify_code_value, verify_url))
             except Exception:
                 app.logger.exception("Account verification email delivery failed")
                 delivered = False
             audit("registration_pending", "company", company.id, f"New registration for {company_name}")
             return render_template("registration_pending.html", email=email, plan=plan,
                                    local_verify_url=verify_url if os.environ.get("APP_ENV", "development") != "production" and not delivered else "",
-                                   email_sent=delivered), 201
+                                   email_sent=delivered,
+                                   billing=signup_billing_notice(plan, request.form.get("billing_interval", "monthly"))), 201
         return render_template("register.html", plans=plans, requested_plan=requested_plan, pending_checkout=pending_checkout), 400
     return render_template("register.html", plans=plans, requested_plan=requested_plan, pending_checkout=pending_checkout)
 
@@ -2418,17 +3364,7 @@ def verify_email(token):
     user = db.session.get(User, action.user_id)
     if not user:
         abort(404)
-    user.email_verified = True
-    action.used_at = now_utc()
-    membership = CompanyMembership.query.filter_by(user_id=user.id).first()
-    if membership:
-        membership.status = "verified_pending_billing"
-    db.session.commit()
-    pending_subscription = (CompanySubscription.query.filter_by(company_id=membership.company_id)
-                            .order_by(CompanySubscription.id.desc()).first() if membership else None)
-    session["pending_checkout_subscription_id"] = pending_subscription.id if pending_subscription else None
-    flash("Email verified. Continue to secure checkout; access starts only after billing confirmation.", "success")
-    return redirect(url_for("subscription_checkout", subscription_id=session["pending_checkout_subscription_id"])) if session["pending_checkout_subscription_id"] else redirect(url_for("login"))
+    return complete_email_verification(user)
 
 
 @app.route("/resend-verification", methods=["GET", "POST"])
@@ -2510,6 +3446,43 @@ def reset_password_with_token(token):
     return render_template("reset_password.html")
 
 
+def subscription_checkout_terms(subscription):
+    """Price, renewal terms and the recurring-billing agreement shown before payment."""
+    plan = subscription.plan
+    stripe_key = os.environ.get("STRIPE_SECRET_KEY", "")
+    price_id = subscription.stripe_price_id_override or (
+        (plan.stripe_annual_price_id if subscription.billing_interval == "annual" else plan.stripe_monthly_price_id)
+        if plan else "")
+    amount_cents = (subscription.custom_amount_cents if plan and plan.custom_pricing else
+                    (plan.annual_amount_cents if subscription.billing_interval == "annual"
+                     else plan.monthly_amount_cents) if plan else None)
+    renewal_interval = "year" if subscription.billing_interval == "annual" else "month"
+    agreement = {"version": BILLING_TERMS_VERSION, "subscription_id": subscription.id,
+        "company_id": subscription.company_id, "price_id": price_id,
+        "amount_cents": amount_cents, "currency": "usd", "interval": renewal_interval,
+        "automatic_renewal": True, "cancellation": "end_of_paid_period", "retrieval_days": 90}
+    return {"stripe_key": stripe_key, "price_id": price_id,
+            "checkout_ready": stripe_api_key_is_valid(stripe_key) and bool(price_id),
+            "amount_cents": amount_cents, "renewal_interval": renewal_interval, "agreement": agreement}
+
+
+def signup_billing_notice(plan, interval):
+    """Renewal disclosure for the sign-up code screen (same for new and duplicate sign-ups)."""
+    if not plan:
+        return None
+    annual = interval == "annual"
+    price_id = plan.stripe_annual_price_id if annual else plan.stripe_monthly_price_id
+    return {"amount_cents": plan.annual_amount_cents if annual else plan.monthly_amount_cents,
+            "interval": "year" if annual else "month",
+            "ready": stripe_api_key_is_valid(os.environ.get("STRIPE_SECRET_KEY", "")) and bool(price_id)}
+
+
+def pending_signup_subscription(user):
+    membership = CompanyMembership.query.filter_by(user_id=user.id, role="company_admin").first() if user else None
+    return (CompanySubscription.query.filter_by(company_id=membership.company_id)
+            .order_by(CompanySubscription.id.desc()).first() if membership else None)
+
+
 @app.route("/account/checkout/<int:subscription_id>", methods=["GET", "POST"])
 def subscription_checkout(subscription_id):
     subscription = db.get_or_404(CompanySubscription, subscription_id)
@@ -2529,19 +3502,9 @@ def subscription_checkout(subscription_id):
                           and (not plan.annual_amount_cents or not plan.stripe_annual_price_id)))):
         flash("Annual billing is not available until its price is approved and configured.", "error")
         return redirect(url_for("register"))
-    stripe_key = os.environ.get("STRIPE_SECRET_KEY", "")
-    price_id = subscription.stripe_price_id_override or (
-        (plan.stripe_annual_price_id if subscription.billing_interval == "annual" else plan.stripe_monthly_price_id)
-        if plan else "")
-    checkout_ready = stripe_api_key_is_valid(stripe_key) and bool(price_id)
-    amount_cents = (subscription.custom_amount_cents if plan and plan.custom_pricing else
-                    (plan.annual_amount_cents if subscription.billing_interval == "annual"
-                     else plan.monthly_amount_cents) if plan else None)
-    renewal_interval = "year" if subscription.billing_interval == "annual" else "month"
-    agreement = {"version": BILLING_TERMS_VERSION, "subscription_id": subscription.id,
-        "company_id": subscription.company_id, "price_id": price_id,
-        "amount_cents": amount_cents, "currency": "usd", "interval": renewal_interval,
-        "automatic_renewal": True, "cancellation": "end_of_paid_period", "retrieval_days": 90}
+    terms = subscription_checkout_terms(subscription)
+    stripe_key, price_id, checkout_ready = terms["stripe_key"], terms["price_id"], terms["checkout_ready"]
+    amount_cents, renewal_interval, agreement = terms["amount_cents"], terms["renewal_interval"], terms["agreement"]
     if request.method == "GET":
         session["billing_review"] = agreement
         if not stripe_api_key_is_valid(stripe_key):
@@ -3425,7 +4388,7 @@ def create_demo_workspace():
             or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", admin_email)):
         flash("Enter the demo company, project, and a valid company-admin email.", "error")
         return redirect(url_for("platform_owner_dashboard"))
-    if Company.query.filter_by(name=company_name).first():
+    if Company.query.filter_by(name=company_name).first() or company_name.casefold() == PUBLIC_DEMO_COMPANY.casefold():
         flash("A company with that name already exists. Choose a distinct demo name or review the existing workspace.", "error")
         return redirect(url_for("platform_owner_dashboard"))
     if User.query.filter(or_(User.username == admin_email, User.email == admin_email)).first():
@@ -3550,6 +4513,14 @@ def delete_demo_workspace(company_id):
         abort(409, "A demo with Stripe billing references cannot be deleted by this action.")
     memberships = CompanyMembership.query.filter_by(company_id=company.id).all()
     user_ids = [row.user_id for row in memberships]
+    stream_uids = [uid for (uid,) in db.session.execute(
+        select(MediaVideo.__table__.c.stream_uid).where(MediaVideo.__table__.c.company_id == company.id)).all() if uid]
+    scan_table = ProjectScan.__table__
+    for row in db.session.execute(select(scan_table.c.points_filename, scan_table.c.overlay_filename,
+                                         scan_table.c.thumb_filename).where(scan_table.c.company_id == company.id)).all():
+        for extra in row:  # converted scan copies aren't in STORAGE_FILE_MODELS' filename column
+            if extra:
+                delete_stored_file(extra)
     for model in STORAGE_FILE_MODELS:
         for filename, in model.query.with_entities(model.filename).filter_by(company_id=company.id).all():
             if is_r2_filename(filename):
@@ -3576,6 +4547,10 @@ def delete_demo_workspace(company_id):
     name = company.name
     db.session.delete(company)
     db.session.commit()
+    if stream_uids:
+        import media_library
+        for uid in stream_uids:
+            media_library.stream_delete_uid(uid)
     audit("demo_workspace_deleted", "company", company_id, "Deleted non-billable demo workspace and its project files")
     flash(f"Demo workspace {name} and its project data were deleted.", "success")
     return redirect(url_for("platform_owner_dashboard"))
@@ -3880,7 +4855,8 @@ def retrieve_workspace():
     files = []
     for model, label in ((Flight, "Drone footage"), (ProjectFile, "Document"),
                          (ProjectSiteMap, "Site map"), (ProjectPhotoReference, "Reference photo"),
-                         (ProjectPinnedPhoto, "Site photo")):
+                         (ProjectPinnedPhoto, "Site photo"), (MediaVideo, "Media library video"),
+                         (ProjectScan, "Laser scan")):
         for item in model.query.all():
             files.append({"category": label, "project": item.project,
                           "name": (getattr(item, "original_filename", None)
@@ -4043,19 +5019,52 @@ def flight_view(flight_id):
     return render_template("flight.html", flight=flight)
 
 
+def viewer_file_records(safe, viewer_code, require_token=False):
+    """Files a client share unlocked in this browser may open: only that project's own records."""
+    g.allow_public_viewer_scope = True
+    access = ProjectAccess.query.filter_by(code=viewer_code).first() if viewer_code else None
+    if not viewer_access_active(access) or (require_token and session.get("viewer_token") != access.share_token):
+        abort(403)
+    flight_record = Flight.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
+    document_record = ProjectFile.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
+    map_record = ProjectSiteMap.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
+    photo_record = ProjectPhotoReference.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
+    pinned_photo_record = ProjectPinnedPhoto.query.filter_by(filename=safe, project=access.project,
+                                                              company_id=access.company_id).first()
+    if not any((flight_record, document_record, map_record, photo_record, pinned_photo_record)):
+        abort(403)
+    if flight_record and not company_feature_enabled("flight_scans", access.company_id):
+        abort(403)
+    if document_record:
+        abort(403)
+    if map_record and not company_feature_enabled("site_maps", access.company_id):
+        abort(403)
+    if any((photo_record, pinned_photo_record)) and not company_feature_enabled("photos", access.company_id):
+        abort(403)
+    return flight_record, document_record, map_record, photo_record, pinned_photo_record
+
+
 @app.get("/files/<path:filename>")
 def protected_file(filename):
     # Never allow traversal; only serve files in our upload directory. Public
     # viewers may access files only from the project that their code unlocks.
     safe = filename if is_r2_filename(filename) else Path(filename).name
     viewer_code = session.get("viewer_code")
+    media_record = None
     if current_user.is_authenticated:
         flight_record = Flight.query.filter_by(filename=safe).first()
         document_record = ProjectFile.query.filter_by(filename=safe).first()
         map_record = ProjectSiteMap.query.filter_by(filename=safe).first()
         photo_record = ProjectPhotoReference.query.filter_by(filename=safe).first()
         pinned_photo_record = ProjectPinnedPhoto.query.filter_by(filename=safe).first()
-        if not any((flight_record, document_record, map_record, photo_record, pinned_photo_record)):
+        media_record = MediaVideo.query.filter_by(filename=safe).first()
+        if (not any((flight_record, document_record, map_record, photo_record, pinned_photo_record, media_record))
+                and viewer_code and session.get("viewer_token")):
+            # A signed-in person viewing a client share of another company (for example the
+            # live demo) gets exactly what an anonymous viewer of that share would get.
+            flight_record, document_record, map_record, photo_record, pinned_photo_record = \
+                viewer_file_records(safe, viewer_code, require_token=True)
+        if not any((flight_record, document_record, map_record, photo_record, pinned_photo_record, media_record)):
             abort(404)
         if flight_record and not company_feature_enabled("flight_scans", flight_record.company_id):
             abort(403)
@@ -4068,26 +5077,8 @@ def protected_file(filename):
         if pinned_photo_record and not company_feature_enabled("photos", pinned_photo_record.company_id):
             abort(403)
     else:
-        g.allow_public_viewer_scope = True
-        access = ProjectAccess.query.filter_by(code=viewer_code).first() if viewer_code else None
-        if not viewer_access_active(access):
-            abort(403)
-        flight_record = Flight.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
-        document_record = ProjectFile.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
-        map_record = ProjectSiteMap.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
-        photo_record = ProjectPhotoReference.query.filter_by(filename=safe, project=access.project, company_id=access.company_id).first()
-        pinned_photo_record = ProjectPinnedPhoto.query.filter_by(filename=safe, project=access.project,
-                                                                  company_id=access.company_id).first()
-        if not any((flight_record, document_record, map_record, photo_record, pinned_photo_record)):
-            abort(403)
-        if flight_record and not company_feature_enabled("flight_scans", access.company_id):
-            abort(403)
-        if document_record:
-            abort(403)
-        if map_record and not company_feature_enabled("site_maps", access.company_id):
-            abort(403)
-        if any((photo_record, pinned_photo_record)) and not company_feature_enabled("photos", access.company_id):
-            abort(403)
+        flight_record, document_record, map_record, photo_record, pinned_photo_record = \
+            viewer_file_records(safe, viewer_code)
     path = UPLOAD_DIR / safe
     if not is_r2_filename(safe) and (not path.exists() or not path.is_file()):
         abort(404)
@@ -4108,10 +5099,13 @@ def protected_file(filename):
     else:
         audit("stream", "file", safe, "Authenticated file access")
     content_type = mimetypes.guess_type(safe)[0] or "application/octet-stream"
+    if extension(safe) in DOWNLOAD_ONLY_EXTENSIONS:
+        download = True
     if is_r2_filename(safe):
         try:
             target = R2Storage().signed_download(
-                r2_object_key(safe), flight.original_filename if flight else (doc.original_filename or doc.name) if doc else safe,
+                r2_object_key(safe), flight.original_filename if flight else (doc.original_filename or doc.name) if doc
+                else (media_record.original_filename if media_record else safe),
                 content_type, download,
             )
         except Exception:
@@ -4161,6 +5155,8 @@ def admin():
     map_date = parse_date(request.args.get("map_date")) or latest_project_date or now_utc().date()
     map_paths = ProjectFlightPath.query.filter_by(project=selected_map_project, date=map_date).order_by(ProjectFlightPath.created_at).all() if selected_map_project else []
     map_project_flights = Flight.query.filter_by(project=selected_map_project, date=map_date).order_by(Flight.title).all() if selected_map_project else []
+    map_scans = project_scans_blueprint.team_scans_for(selected_map_project, map_date)
+    map_scan_dates = project_scans_blueprint.team_scan_dates(selected_map_project)
     template_name = "site_capture.html" if request.path in {"/admin/site-capture", "/admin/upload"} else "admin.html"
     return render_template(template_name, users=users, flights=flights, docs=docs, audit_logs=audit_logs,
                            project_names=sorted(project_names, key=str.casefold), access_rows=access_rows,
@@ -4174,6 +5170,8 @@ def admin():
                            selected_map_pins=selected_map_pins, map_directions=MAP_DIRECTIONS,
                            selected_site_setup=selected_site_setup, map_date=map_date,
                            map_paths=map_paths, map_project_flights=map_project_flights, assignments=assignments,
+                           map_scans=map_scans, map_scan_dates=map_scan_dates,
+                           utility_data=project_utility_data(selected_map_project), utility_types=UTILITY_TYPES,
                            features={key: company_feature_enabled(key) for key in PLAN_FEATURES},
                            current_time=now_utc(),
                            r2_multipart_enabled=cloud_storage_enabled(),
@@ -4193,14 +5191,14 @@ def fieldview_sandbox():
 @admin_required
 @company_feature_required("photos")
 def upload_project_photo_reference():
-    project = request.form.get("project", "").strip()[:160]
+    project = clean_line(request.form.get("project", ""), 160)
     photo = request.files.get("photo_reference")
     if not project or not photo or not photo.filename or extension(photo.filename) not in {"jpg", "jpeg", "png", "webp"}:
         flash("Choose a JPG, PNG, or WebP site image.", "error")
-        return redirect(f"/admin/upload?map_project={quote(project)}#photos")
+        return redirect(f"/admin/site-capture?map_project={quote(project)}#photos")
     if not project_capacity_available(project):
         flash("The project limit for this plan has been reached.", "error")
-        return redirect(f"/admin/upload?map_project={quote(project)}#photos")
+        return redirect(f"/admin/site-capture?map_project={quote(project)}#photos")
     stored = None
     try:
         reference = ProjectPhotoReference.query.filter_by(project=project).first()
@@ -4224,7 +5222,7 @@ def upload_project_photo_reference():
             release_storage_reservation(stored[4])
         app.logger.exception("Photo reference upload failed")
         flash("Photo reference upload failed.", "error")
-    return redirect(f"/admin/upload?map_project={quote(project)}#photos")
+    return redirect(f"/admin/site-capture?map_project={quote(project)}#photos")
 
 
 @app.post("/admin/projects/photo-annotations")
@@ -4300,7 +5298,7 @@ def save_project_photo_annotations():
 @upload_user_required
 @company_feature_required("photos")
 def upload_photo_pin_images():
-    project = request.form.get("project", "").strip()[:160]
+    project = clean_line(request.form.get("project", ""), 160)
     pin_id = request.form.get("pin_id", "").strip()
     if not project or not re.fullmatch(r"[A-Za-z0-9_-]{12,64}", pin_id):
         abort(400, "Choose a valid photo location")
@@ -4369,27 +5367,57 @@ def upload_photo_pin_images():
 
 
 @app.post("/admin/projects/access")
-@admin_required
+@upload_user_required
 @company_feature_required("viewer_links")
 def create_project_access():
-    project = request.form.get("project", "").strip()[:160]
+    project = clean_line(request.form.get("project", ""), 160)
     if not project:
         abort(400, "Project is required")
+    if not user_can_upload_project(project):
+        abort(403)
+    # Site capture's "create your project" form returns there; Admin stays the default.
+    back = (url_for("site_capture", map_project=project) + "#videos"
+            if request.form.get("return_to") == "site_capture" and current_user.is_admin
+            else url_for("admin") + "#project-access")
+    code_value = request.form.get("access_keyword", "").strip()[:80]
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 _-]{3,79}", code_value):
+        flash("Enter an access code of 4-80 characters "
+              "(letters, numbers, spaces, hyphens or underscores).", "error")
+        return redirect(back)
     if not project_capacity_available(project):
         flash("The project limit for this plan has been reached.", "error")
-        return redirect(url_for("admin"))
+        return redirect(back)
     raw_expiration = request.form.get("expires_on", "").strip()
     expiration_date = parse_date(raw_expiration) if raw_expiration else None
     if raw_expiration and not expiration_date:
         flash("Choose a valid viewer-link expiration date.", "error")
-        return redirect(url_for("admin") + "#project-access")
+        return redirect(back)
     try:
         recipients = normalize_client_emails(request.form.get("client_emails", ""))
     except ValueError as exc:
         flash(str(exc), "error")
-        return redirect(url_for("admin") + "#project-access")
+        return redirect(back)
+    # Tabs the client sees. Older forms without the checkboxes show every tab.
+    if request.form.get("tabs_form"):
+        tabs = {name: request.form.get(name) == "on"
+                for name in ("allow_flight_scans", "allow_media", "allow_walkthrough")}
+        if not any(tabs.values()):
+            flash("Choose at least one tab for the client to see.", "error")
+            return redirect(back)
+    else:
+        tabs = {"allow_flight_scans": True, "allow_media": True, "allow_walkthrough": True}
     access = ProjectAccess.query.filter_by(project=project).first()
-    previous_message_id = access.code_email_message_id if access else ""
+    tabs_changed = bool(access) and any(bool(getattr(access, name)) != value for name, value in tabs.items())
+    if (tabs_changed and viewer_access_active(access) and access.access_keyword == code_value
+            and set(share_allow_list(access)) == {r.strip().lower() for r in recipients}
+            and (not expiration_date or (access.expires_at and access.expires_at.date() == expiration_date))):
+        # Same code, emails and expiry: only the tab choices changed, so keep the link working.
+        for name, value in tabs.items():
+            setattr(access, name, value)
+        db.session.commit()
+        audit("project_access_tabs", "project", project, "Updated the tabs a client share shows")
+        flash(f"Client tabs updated for {project}. The link and code stay the same.", "success")
+        return redirect(back)
     alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ"
     for _ in range(100):
         code = "".join(secrets.choice(alphabet) for _ in range(4))
@@ -4404,30 +5432,37 @@ def create_project_access():
     else:
         access = ProjectAccess(project=project, code=code, share_token=secrets.token_urlsafe(32))
         db.session.add(access)
+    # Every share is a unique link + code that expires; default to 14 days when
+    # the admin leaves the date blank.
+    if not expiration_date:
+        expiration_date = (now_utc() + timedelta(days=14)).date()
     access.expires_at = datetime.combine(expiration_date, datetime.max.time()) if expiration_date else None
     access.revoked_at = None
     access.allow_overview = False
-    access.allow_media = True
+    for name, value in tabs.items():
+        setattr(access, name, value)
     access.allow_documents = False
+    access.access_mode = "code"
+    access.code_attempts = 0
+    previous_emails = set(share_allow_list(access))
     access.client_emails = ",".join(recipients)
-    if recipients:
-        try:
-            db.session.flush()
-            message_id = send_project_access_code_email(access, recipients, code,
-                                                        previous_message_id=previous_message_id)
-            if not message_id:
-                raise RuntimeError("Email is not configured, so the access code was not changed. Configure SMTP first.")
-            access.code_email_message_id = message_id
-            access.last_code_email_at = now_utc()
-        except Exception as exc:
-            db.session.rollback()
-            app.logger.exception("Could not send project access code email")
-            flash(f"Access code was not changed because its email could not be sent: {exc}", "error")
-            return redirect(url_for("admin") + "#project-access")
+    access.access_keyword = code_value
     db.session.commit()
-    audit("project_access", "project", project, "Generated or rotated a four-character viewer code")
-    flash(f"Viewer access updated for {project}." + (" Code emailed to the saved client addresses." if recipients else " Add client email addresses to enable weekly code emails."), "success")
-    return redirect(url_for("admin") + "#project-access")
+    audit("project_access", "project", project, "Configured a viewer share link")
+    new_emails = [r for r in recipients if r.strip().lower() not in previous_emails]
+    invited = send_share_invites(access, new_emails) if new_emails else 0
+    note = (f" The link locks after 5 wrong codes and expires on {expiration_date:%b %-d, %Y}.")
+    if recipients:
+        if new_emails:
+            note += (f" Invitation emailed to {invited} new client(s)." if invited
+                     else " New clients will be emailed an invitation once SMTP is configured.")
+        if google_oauth_enabled():
+            note += f" The {len(recipients)} allow-listed email(s) can also continue with Google."
+        else:
+            note += f" {len(recipients)} email(s) are allow-listed for Google sign-in."
+    flash(f"Link + code access created for {project}." + note +
+          " Re-save here any time to issue a fresh link and code.", "success")
+    return redirect(back)
 
 
 @app.post("/admin/projects/access/<int:access_id>/revoke")
@@ -4452,6 +5487,8 @@ def rotate_project_access_codes():
         ProjectAccess.revoked_at.is_(None),
         or_(ProjectAccess.expires_at.is_(None), ProjectAccess.expires_at > now),
         ProjectAccess.client_emails != "",
+        # Clients sign in with the admin-set code; only legacy shares without one rotate weekly.
+        ProjectAccess.access_keyword == "",
         or_(ProjectAccess.last_code_email_at.is_(None), ProjectAccess.last_code_email_at <= cutoff),
     ).all()
     sent = skipped = 0
@@ -4497,6 +5534,10 @@ def rotate_project_access_codes():
 @upload_user_required
 @company_feature_required("flight_scans")
 def upload():
+    if request.method == "GET" and current_user.is_admin and company_feature_enabled("site_maps"):
+        # Drone footage is uploaded from Site capture; this page stays for employees without it.
+        params = {k: request.args[k] for k in ("map_project", "map_date") if request.args.get(k)}
+        return redirect(url_for("site_capture", **params) + "#uploads")
     if request.method == "GET":
         project_names = {r[0] for r in db.session.query(Flight.project).distinct().all() if r[0]}
         project_names.update(r[0] for r in db.session.query(ProjectFile.project).distinct().all() if r[0])
@@ -4603,26 +5644,46 @@ def upload_batch():
     videos = request.files.getlist("videos")
     directions = request.form.getlist("directions")
     titles = request.form.getlist("titles")
+    background = request.headers.get("X-Requested-With") == "XMLHttpRequest"
+
+    def finish(message, ok, target=None):
+        """Site capture uploads in the background: answer with JSON so the message reaches the page."""
+        target = target or url_for("upload")
+        if background:
+            if ok:
+                flash(message, "success")
+            return jsonify({"ok": ok, "message": message, "redirect": target}), (200 if ok else 400)
+        flash(message, "success" if ok else "error")
+        return redirect(target)
+
+    if len(directions) == len(videos):
+        # Rows left without a file are skipped together with their direction and title.
+        kept = [i for i, video in enumerate(videos) if video and video.filename]
+        videos = [videos[i] for i in kept]
+        directions = [directions[i] for i in kept]
+        titles = [titles[i] for i in kept if i < len(titles)]
     if not date_value or not videos:
-        flash("Choose a date and add at least one video.", "error")
-        return redirect(url_for("upload"))
+        return finish("Choose a date and add at least one video.", False)
     if not user_can_upload_project(project):
         abort(403)
     if not project_capacity_available(project):
-        flash("The project limit for this plan has been reached.", "error")
-        return redirect(url_for("upload"))
+        return finish("The project limit for this plan has been reached.", False)
+    directions = [normalize_direction(d) for d in directions]
     if len(directions) != len(videos) or any(d not in DIRECTIONS for d in directions):
-        flash("Choose a valid direction for every selected video.", "error")
-        return redirect(url_for("upload"))
+        return finish("Choose one video per row and a valid direction for each.", False)
 
     created = 0
     failed = 0
+    skipped = []
     for index, (video, direction) in enumerate(zip(videos, directions)):
+        name = Path(video.filename or "").name[:120] if video else ""
         if not video or not video.filename or not ext_allowed(video.filename, ALLOWED_VIDEO):
             failed += 1
+            skipped.append(f"{name or 'a row'} (not a supported video type)")
             continue
         if not video_signature_valid(video.stream, video.filename):
             failed += 1
+            skipped.append(f"{name} (file content is not a valid video)")
             continue
         stored = None
         try:
@@ -4632,6 +5693,7 @@ def upload_batch():
                 delete_stored_file(filename)
                 release_storage_reservation(reservation_id)
                 failed += 1
+                skipped.append(f"{name} (already uploaded)")
                 continue
             stem = Path(original).stem
             base_id = re.sub(r"[^A-Za-z0-9_-]+", "-", stem).strip("-")[:50] or "FLIGHT"
@@ -4660,13 +5722,25 @@ def upload_batch():
                 delete_stored_file(stored[0])
                 release_storage_reservation(stored[4])
             failed += 1
-    flash(f"Batch upload complete: {created} uploaded, {failed} skipped/failed.", "success" if created else "error")
+            skipped.append(f"{name} (could not be saved, try again)")
+    skipped_text = "; ".join(skipped)
+    if created:
+        message = f"{created} video{'' if created == 1 else 's'} uploaded" + (f". Skipped: {skipped_text}." if failed else ".")
+    else:
+        message = "No videos were uploaded" + (f". Skipped: {skipped_text}" if skipped else "") + ". Use MP4, MOV, M4V, WEBM or AVI files that haven't been uploaded already."
     if request.form.get("return_to") == "uploads":
-        return redirect(f"/admin/upload?map_project={quote(project)}&map_date={date_value.isoformat()}#uploads")
-    return redirect(url_for("admin") + "#recent-flights" if current_user.is_admin else url_for("dashboard"))
+        target = f"/admin/upload?map_project={quote(project)}&map_date={date_value.isoformat()}#uploads"
+    else:
+        target = url_for("admin") + "#recent-flights" if current_user.is_admin else url_for("dashboard")
+    return finish(message, bool(created), target)
 
 
 R2_UPLOAD_PART_SIZE = 64 * 1024 * 1024
+# Media-library uploads reuse UploadTransfer (so quota counts them) with this direction.
+MEDIA_TRANSFER_DIRECTION = "__media__"
+# Laser-scan uploads (Site capture) reuse it the same way.
+SCAN_TRANSFER_DIRECTION = "__scan__"
+NON_FLIGHT_TRANSFER_DIRECTIONS = (MEDIA_TRANSFER_DIRECTION, SCAN_TRANSFER_DIRECTION)
 R2_UPLOAD_LIFETIME = timedelta(hours=24)
 
 
@@ -4711,7 +5785,7 @@ def start_r2_upload():
     original = safe_name(str(payload.get("filename", "")))
     date_value = parse_date(payload.get("date"))
     project = str(payload.get("project", "")).strip()[:160]
-    direction = str(payload.get("direction", "")).strip()[:40]
+    direction = normalize_direction(str(payload.get("direction", ""))[:40])
     title = str(payload.get("title", "")).strip()[:200] or Path(original).stem[:200]
     area = str(payload.get("area", "")).strip()[:160]
     try:
@@ -4738,6 +5812,7 @@ def start_r2_upload():
         return jsonify({"error": "This workspace is not active for uploads."}), 403
     existing = (UploadTransfer.query.filter_by(company_id=company.id, user_id=current_user.id,
                                                 fingerprint=fingerprint)
+                .filter(UploadTransfer.direction.notin_(NON_FLIGHT_TRANSFER_DIRECTIONS))
                 .order_by(UploadTransfer.created_at.desc()).first())
     if existing and existing.status == "uploading" and existing.expires_at > now_utc():
         try:
@@ -4751,14 +5826,7 @@ def start_r2_upload():
 
     limit = company_storage_limit_bytes(company)
     used = company_storage_bytes(company.id)
-    reserved = (db.session.query(func.coalesce(func.sum(UploadTransfer.file_size), 0))
-                .filter(UploadTransfer.company_id == company.id,
-                        UploadTransfer.status.in_(("starting", "uploading")),
-                        UploadTransfer.expires_at > now_utc()).scalar() or 0)
-    local_reserved = (db.session.query(func.coalesce(func.sum(StorageReservation.file_size), 0))
-                      .filter(StorageReservation.company_id == company.id,
-                              StorageReservation.expires_at > now_utc()).scalar() or 0)
-    if not limit or used + reserved + local_reserved + file_size > limit:
+    if not limit or used + company_reserved_bytes(company.id) + file_size > limit:
         return jsonify({"error": "This file would exceed the company storage allowance."}), 413
 
     upload_id = str(uuid4())
@@ -4798,7 +5866,8 @@ def start_r2_upload():
 @company_feature_required("flight_scans")
 def r2_upload_part_url(upload_id):
     transfer = UploadTransfer.query.filter_by(id=upload_id, company_id=current_company_id(),
-                                               user_id=current_user.id, status="uploading").first_or_404()
+                                               user_id=current_user.id, status="uploading").filter(
+        UploadTransfer.direction.notin_(NON_FLIGHT_TRANSFER_DIRECTIONS)).first_or_404()
     if not user_can_upload_project(transfer.project, transfer.company_id):
         abort(403)
     if transfer.expires_at <= now_utc() or not transfer.multipart_upload_id:
@@ -4825,7 +5894,8 @@ def r2_upload_part_url(upload_id):
 @company_feature_required("flight_scans")
 def complete_r2_upload(upload_id):
     transfer = UploadTransfer.query.filter_by(id=upload_id, company_id=current_company_id(),
-                                               user_id=current_user.id).first_or_404()
+                                               user_id=current_user.id).filter(
+        UploadTransfer.direction.notin_(NON_FLIGHT_TRANSFER_DIRECTIONS)).first_or_404()
     if not user_can_upload_project(transfer.project, transfer.company_id):
         abort(403)
     if transfer.status == "completed" and transfer.flight_id:
@@ -4905,7 +5975,8 @@ def complete_r2_upload(upload_id):
 @company_feature_required("flight_scans")
 def abort_r2_upload(upload_id):
     transfer = UploadTransfer.query.filter_by(id=upload_id, company_id=current_company_id(),
-                                          user_id=current_user.id, status="uploading").first_or_404()
+                                          user_id=current_user.id, status="uploading").filter(
+        UploadTransfer.direction.notin_(NON_FLIGHT_TRANSFER_DIRECTIONS)).first_or_404()
     if not user_can_upload_project(transfer.project, transfer.company_id):
         abort(403)
     try:
@@ -4924,11 +5995,13 @@ def abort_r2_upload(upload_id):
 @admin_required
 @company_feature_required("flight_scans")
 def upload_route_video():
-    project = request.form.get("project", "").strip()[:160]
+    project = clean_line(request.form.get("project", ""), 160)
     date_value = parse_date(request.form.get("date", ""))
     video = request.files.get("video")
     title = request.form.get("title", "").strip()[:200]
-    direction = request.form.get("direction", "Custom path").strip()[:40]
+    direction = normalize_direction(request.form.get("direction", "Custom path")[:40])
+    if direction not in DIRECTIONS:
+        direction = "Custom"
     if not project or not date_value or not video or not video.filename or not ext_allowed(video.filename, ALLOWED_VIDEO):
         return jsonify({"error": "Choose a valid project date and an MP4, MOV, M4V, WEBM, or AVI video."}), 400
     if not video_signature_valid(video.stream, video.filename):
@@ -4976,16 +6049,19 @@ def upload_route_video():
 @admin_required
 @company_feature_required("site_maps")
 def upload_project_map():
-    project = request.form.get("project", "").strip()[:160]
+    project = clean_line(request.form.get("project", ""), 160)
     map_file = request.files.get("map_file")
     module = request.form.get("module", "image").strip()
     allowed = {"tif", "tiff"} if module == "ortho" else {"jpg", "jpeg", "png", "webp"}
-    if not project or module not in {"image", "ortho"} or not map_file or not map_file.filename or extension(map_file.filename) not in allowed:
+    if not project:
+        flash("Create your project first: Admin > Client access > Create project and code.", "error")
+        return redirect(url_for("site_capture") + "#videos")
+    if module not in {"image", "ortho"} or not map_file or not map_file.filename or extension(map_file.filename) not in allowed:
         flash("Choose an image for Site image mode or a GeoTIFF for Orthomosaic mode.", "error")
-        return redirect(f"/admin/upload?map_project={quote(project)}#videos")
+        return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
     if not project_capacity_available(project):
         flash("The project limit for this plan has been reached.", "error")
-        return redirect(f"/admin/upload?map_project={quote(project)}#videos")
+        return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
     stored = None
     try:
         site_map = ProjectSiteMap.query.filter_by(project=project).first()
@@ -5005,6 +6081,8 @@ def upload_project_map():
             setup = ProjectSiteSetup(project=project)
             db.session.add(setup)
         setup.module = module
+        if module == "image":
+            setup.image_bounds_json = ""  # a new picture is placed afresh and saved by the editor
         complete_storage_reservation(reservation_id)
         db.session.commit()
         if old_filename:
@@ -5018,19 +6096,53 @@ def upload_project_map():
             release_storage_reservation(stored[4])
         app.logger.exception("Project map upload failed")
         flash("Map upload failed.", "error")
-    return redirect(f"/admin/upload?map_project={quote(project)}#videos")
+    return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
+
+
+def parse_image_bounds(value):
+    """[[south, west], [north, east]] with valid, non-empty extents, or None."""
+    try:
+        (south, west), (north, east) = [[float(v) for v in pair] for pair in value]
+    except (TypeError, ValueError):
+        return None
+    values = (south, west, north, east)
+    if not all(math.isfinite(v) for v in values) or not (-90 <= south < north <= 90 and -180 <= west < east <= 180):
+        return None
+    return [[south, west], [north, east]]
+
+
+@app.post("/admin/projects/site-image-bounds")
+@admin_required
+@company_feature_required("site_maps")
+def save_site_image_bounds():
+    payload = request.get_json(silent=True) or {}
+    project = clean_line(payload.get("project", ""), 160)
+    bounds = parse_image_bounds(payload.get("bounds"))
+    if not project or not bounds:
+        return jsonify({"error": "Choose a project and a valid image position."}), 400
+    setup = ProjectSiteSetup.query.filter_by(project=project).first()
+    if not setup:
+        if not project_capacity_available(project):
+            return jsonify({"error": "The project limit for this plan has been reached."}), 403
+        setup = ProjectSiteSetup(project=project, module="image")
+        db.session.add(setup)
+    setup.image_bounds_json = json.dumps(bounds)
+    db.session.commit()
+    return jsonify({"ok": True, "bounds": bounds})
 
 
 @app.post("/admin/projects/site-setup")
 @admin_required
 @company_feature_required("site_maps")
 def save_project_site_setup():
-    project = request.form.get("project", "").strip()[:160]
+    project = clean_line(request.form.get("project", ""), 160)
     module = request.form.get("module", "map").strip()
     address = request.form.get("address", "").strip()[:300]
     boundary_name = request.form.get("boundary_name", "").strip()[:160]
-    if not project or module not in {"map", "image", "ortho"}:
-        abort(400, "Choose a project and a valid reference type")
+    if not project:
+        abort(400, "Create your project first: Admin > Client access > Create project and code.")
+    if module not in {"map", "image", "ortho"}:
+        abort(400, "Choose a valid reference type")
     try:
         boundary = json.loads(request.form.get("boundary_json", "[]"))
     except (TypeError, json.JSONDecodeError):
@@ -5053,7 +6165,7 @@ def save_project_site_setup():
         abort(400, "Add a name for the site boundary")
     if not project_capacity_available(project):
         flash("The project limit for this plan has been reached.", "error")
-        return redirect(f"/admin/upload?map_project={quote(project)}#videos")
+        return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
     try:
         lat = float(request.form.get("center_lat", ""))
         lng = float(request.form.get("center_lng", ""))
@@ -5077,14 +6189,14 @@ def save_project_site_setup():
     db.session.commit()
     audit("site_setup", "project", project, f"Saved {module} site reference")
     flash("Project site setup saved.", "success")
-    return redirect(f"/admin/upload?map_project={quote(project)}#videos")
+    return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
 
 
 @app.post("/admin/projects/paths")
 @admin_required
 @company_feature_required("site_maps")
 def save_project_flight_path():
-    project = request.form.get("project", "").strip()[:160]
+    project = clean_line(request.form.get("project", ""), 160)
     name = request.form.get("name", "").strip()[:160]
     label = request.form.get("label", "").strip()[:64]
     direction = request.form.get("direction", "Custom path").strip()[:40]
@@ -5131,6 +6243,9 @@ def save_project_flight_path():
         if not (math.isfinite(center_lat) and -90 <= center_lat <= 90 and math.isfinite(center_lng) and -180 <= center_lng <= 180):
             raise ValueError
         setup = ProjectSiteSetup.query.filter_by(project=project).first()
+        if setup and setup.locked:
+            # The admin locked the site view in Site setup; saving a route must not move it.
+            raise ValueError
         if not setup:
             setup = ProjectSiteSetup(project=project)
             db.session.add(setup)
@@ -5144,7 +6259,7 @@ def save_project_flight_path():
     db.session.commit()
     audit("save_flight_path", "project", project, f"Saved {name} for {date_value}")
     flash("Flight path saved.", "success")
-    return redirect(f"/admin/upload?map_project={quote(project)}&map_date={date_value.isoformat()}#{'overview' if request.form.get('return_to') == 'overview' else 'videos'}")
+    return redirect(f"/admin/site-capture?map_project={quote(project)}&map_date={date_value.isoformat()}#{'overview' if request.form.get('return_to') == 'overview' else 'videos'}")
 
 
 @app.post("/admin/projects/paths/<int:path_id>/delete")
@@ -5156,14 +6271,230 @@ def delete_project_flight_path(path_id):
     db.session.delete(path)
     db.session.commit()
     audit("delete_flight_path", "project", project, f"Deleted route {path.name}")
-    return redirect(f"/admin/upload?map_project={quote(project)}&map_date={date_value.isoformat()}#videos")
+    return redirect(f"/admin/site-capture?map_project={quote(project)}&map_date={date_value.isoformat()}#videos")
+
+
+def utility_line_data(line):
+    try:
+        points = json.loads(line.points or "[]")
+    except (TypeError, json.JSONDecodeError):
+        points = []
+    kind = line.utility_type if line.utility_type in UTILITY_TYPES else "other"
+    return {"id": line.id, "type": kind, "label": line.label, "points": points,
+            "color": UTILITY_TYPES[kind][1], "type_label": UTILITY_TYPES[kind][0]}
+
+
+def project_utility_data(project, company_id=None):
+    """Utility lines of one project. Pass company_id for client (public viewer) pages, where the automatic
+    tenant filter is off."""
+    if not project:
+        return []
+    query = ProjectUtilityLine.query.filter_by(project=project)
+    if company_id is not None:
+        query = query.filter_by(company_id=company_id)
+    return [utility_line_data(line) for line in query.order_by(ProjectUtilityLine.id).all()]
+
+
+def clean_utility_points(raw):
+    """[[lat, lng], ...] with 2+ finite points inside the world, at most UTILITY_MAX_POINTS."""
+    points = []
+    for item in raw if isinstance(raw, list) else []:
+        try:
+            lat, lng = float(item[0]), float(item[1])
+        except (TypeError, ValueError, IndexError, KeyError):
+            continue
+        if math.isfinite(lat) and math.isfinite(lng) and -90 <= lat <= 90 and -180 <= lng <= 180:
+            points.append([round(lat, 7), round(lng, 7)])
+    return points[:UTILITY_MAX_POINTS] if len(points) >= 2 else []
+
+
+UTILITY_TYPE_WORDS = (  # whole words only, checked in this order
+    ("storm", ("storm", "stormwater", "drainage", "culvert")),
+    ("sewer", ("sewer", "sanitary", "wastewater")),
+    ("water", ("water", "watermain", "hydrant", "potable")),
+    ("gas", ("gas",)),
+    ("telecom", ("telecom", "telecommunications", "fiber", "fibre", "communications", "telephone", "catv")),
+    ("electric", ("electric", "electrical", "power", "elec")),
+)
+
+
+def guess_utility_type(*texts):
+    """A type from a folder/layer or line name: an exact type key or label first, then whole words."""
+    for text in texts:
+        value = (text or "").strip().casefold()
+        if not value:
+            continue
+        for key, (label, _) in UTILITY_TYPES.items():
+            if value in {key, label.casefold()}:
+                return key
+        words = set(re.findall(r"[a-z]+", value))
+        for kind, keys in UTILITY_TYPE_WORDS:
+            if words & set(keys):
+                return kind
+    return ""
+
+
+def parse_utility_file(filename, data, default_type):
+    """Lines from a GeoJSON or KML file: [(type, label, points)]. Raises ValueError with a readable message."""
+    ext = extension(filename)
+    found = []
+    if ext in {"geojson", "json"}:
+        try:
+            doc = json.loads(data.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise ValueError("That GeoJSON file couldn't be read.")
+        features = doc.get("features") if isinstance(doc, dict) and doc.get("type") == "FeatureCollection" else [doc]
+        lists = lambda value: value if isinstance(value, list) else []
+        for feature in lists(features):
+            if not isinstance(feature, dict):
+                continue
+            geometry = feature.get("geometry") if feature.get("type") == "Feature" else feature
+            props = feature.get("properties") if isinstance(feature.get("properties"), dict) else {}
+            if not isinstance(geometry, dict):
+                continue
+            kind, coords = geometry.get("type"), lists(geometry.get("coordinates"))
+            runs = ([coords] if kind == "LineString" else coords if kind in {"MultiLineString", "Polygon"}
+                    else [ring for poly in coords for ring in lists(poly)] if kind == "MultiPolygon" else [])
+            name = str(props.get("name") or props.get("Name") or props.get("label") or "")[:160]
+            hint = str(props.get("type") or props.get("utility") or props.get("layer") or "")
+            for run in runs:
+                points = clean_utility_points([[c[1], c[0]] for c in lists(run) if isinstance(c, list) and len(c) >= 2])
+                if points:
+                    found.append((hint, name, points))
+    elif ext == "kml":
+        text = data.decode("utf-8-sig", errors="replace")
+        if re.search(r"<!(DOCTYPE|ENTITY)", text, re.I):
+            raise ValueError("KML files with DOCTYPE or ENTITY declarations aren't accepted.")
+        import xml.etree.ElementTree as ET
+        try:
+            root = ET.fromstring(text)
+        except ET.ParseError:
+            raise ValueError("That KML file couldn't be read.")
+        local = lambda tag: tag.rsplit("}", 1)[-1]
+        def walk(node, folder):
+            for child in node:
+                tag = local(child.tag)
+                if tag == "Document":
+                    walk(child, folder)
+                elif tag == "Folder":
+                    title = next((c.text or "" for c in child if local(c.tag) == "name"), "")
+                    walk(child, title or folder)
+                elif tag == "Placemark":
+                    name = next((c.text or "" for c in child if local(c.tag) == "name"), "")[:160]
+                    for el in child.iter():
+                        if local(el.tag) == "coordinates" and el.text:
+                            pts = []
+                            for chunk in el.text.split():
+                                parts = chunk.split(",")
+                                if len(parts) >= 2:
+                                    pts.append([parts[1], parts[0]])
+                            points = clean_utility_points(pts)
+                            if points:
+                                found.append((folder, name, points))
+        walk(root, "")
+    else:
+        raise ValueError("Upload a .kml, .geojson or .json file.")
+    lines = []
+    for hint, name, points in found[:UTILITY_MAX_LINES]:
+        kind = guess_utility_type(hint, name) or default_type
+        lines.append((kind, name, points))
+    if not lines:
+        raise ValueError("No lines were found in that file. Export the utilities as lines (LineString).")
+    return lines
+
+
+def utility_reply(message, ok=True, status=200):
+    project = clean_line(request.form.get("project", ""), 160)
+    if request.headers.get("X-Requested-With") == "XMLHttpRequest":
+        return jsonify({"ok": ok, "message": message, "utilities": project_utility_data(project) if ok else None}), status
+    flash(message, "success" if ok else "error")
+    return redirect(f"/admin/site-capture?map_project={quote(project)}#videos")
+
+
+@app.post("/admin/projects/utilities")
+@admin_required
+@company_feature_required("site_maps")
+def save_project_utility():
+    project = clean_line(request.form.get("project", ""), 160)
+    if not project or project not in company_project_names(current_company_id()):
+        return utility_reply("Choose a project first.", False, 400)
+    kind = request.form.get("utility_type", "")
+    if kind not in UTILITY_TYPES:
+        return utility_reply("Choose a utility type.", False, 400)
+    try:
+        points = clean_utility_points(json.loads(request.form.get("points", "[]")))
+    except (TypeError, json.JSONDecodeError):
+        points = []
+    if not points:
+        return utility_reply("Draw at least two points for the utility line.", False, 400)
+    label = clean_line(request.form.get("label", ""), 160)
+    line_id = request.form.get("id", type=int)
+    if line_id:
+        line = ProjectUtilityLine.query.filter_by(id=line_id, project=project).first()
+        if not line:
+            abort(404)
+    else:
+        if ProjectUtilityLine.query.filter_by(project=project).count() >= UTILITY_MAX_LINES:
+            return utility_reply(f"A project can hold up to {UTILITY_MAX_LINES} utility lines.", False, 400)
+        line = ProjectUtilityLine(project=project)
+        db.session.add(line)
+    line.utility_type, line.label, line.points = kind, label, json.dumps(points)
+    db.session.commit()
+    audit("save_utility_line", "project", project, f"Saved {UTILITY_TYPES[kind][0]} line {label}".strip())
+    return utility_reply(f"{UTILITY_TYPES[kind][0]} line saved.")
+
+
+@app.post("/admin/projects/utilities/<int:line_id>/delete")
+@admin_required
+@company_feature_required("site_maps")
+def delete_project_utility(line_id):
+    line = db.get_or_404(ProjectUtilityLine, line_id)
+    project = line.project
+    if clean_line(request.form.get("project", ""), 160) != project:
+        abort(400)
+    db.session.delete(line)
+    db.session.commit()
+    audit("delete_utility_line", "project", project, f"Deleted utility line {line.label}".strip())
+    return utility_reply("Utility line deleted.")
+
+
+@app.post("/admin/projects/utilities/import")
+@admin_required
+@company_feature_required("site_maps")
+def import_project_utilities():
+    project = clean_line(request.form.get("project", ""), 160)
+    if not project or project not in company_project_names(current_company_id()):
+        return utility_reply("Choose a project first.", False, 400)
+    default_type = request.form.get("utility_type", "other")
+    default_type = default_type if default_type in UTILITY_TYPES else "other"
+    upload = request.files.get("file")
+    if not upload or not upload.filename:
+        return utility_reply("Choose a KML or GeoJSON file to import.", False, 400)
+    data = upload.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        return utility_reply("Utility files can be up to 5 MB.", False, 400)
+    try:
+        lines = parse_utility_file(upload.filename, data, default_type)
+    except ValueError as exc:
+        return utility_reply(str(exc), False, 400)
+    room = UTILITY_MAX_LINES - ProjectUtilityLine.query.filter_by(project=project).count()
+    if room <= 0:
+        return utility_reply(f"A project can hold up to {UTILITY_MAX_LINES} utility lines.", False, 400)
+    for kind, label, points in lines[:room]:
+        db.session.add(ProjectUtilityLine(project=project, utility_type=kind, label=label, points=json.dumps(points)))
+    db.session.commit()
+    count = min(len(lines), room)
+    audit("import_utility_lines", "project", project, f"Imported {count} utility line(s) from {safe_name(upload.filename)}")
+    skipped = len(lines) - count
+    return utility_reply(f"Imported {count} utility line{'' if count == 1 else 's'}."
+                         + (f" {skipped} skipped: the project limit is {UTILITY_MAX_LINES}." if skipped else ""))
 
 
 @app.post("/admin/projects/pins")
 @admin_required
 @company_feature_required("site_maps")
 def create_project_pin():
-    project = request.form.get("project", "").strip()[:160]
+    project = clean_line(request.form.get("project", ""), 160)
     label = request.form.get("label", "").strip()[:120]
     direction = request.form.get("direction", "").strip().upper()
     try:
@@ -5257,7 +6588,7 @@ def edit_flight(flight_id):
         return redirect(url_for("admin"))
     flight.project = target_project
     flight.area = request.form.get("area", flight.area).strip()[:160]
-    flight.direction = request.form.get("direction", flight.direction).strip()
+    flight.direction = normalize_direction(request.form.get("direction", flight.direction))
     if flight.direction not in DIRECTIONS:
         abort(400, "Invalid direction")
     flight.tags = json.dumps(tags_from_request())
@@ -5644,13 +6975,30 @@ def api_stats():
 @app.get("/api/audit")
 @admin_required
 def api_audit():
-    limit = min(max(int(request.args.get("limit", 100)), 1), 500)
+    try:
+        limit = int(request.args.get("limit", 100))
+    except (TypeError, ValueError):
+        limit = 100
+    limit = min(max(limit, 1), 500)
     rows = AuditLog.query.order_by(AuditLog.created_at.desc()).limit(limit).all()
     return jsonify([{
         "id": r.id, "user_id": r.user_id, "action": r.action,
         "resource_type": r.resource_type, "resource_id": r.resource_id,
         "detail": r.detail, "ip_address": r.ip_address, "created_at": r.created_at.isoformat()
     } for r in rows])
+
+
+@app.errorhandler(400)
+def bad_request(error):
+    """Form posts from the app return to the page with the reason instead of a bare error page."""
+    referrer = request.referrer or ""
+    wants_json = (request.is_json or request.headers.get("X-Requested-With") == "XMLHttpRequest"
+                  or request.accept_mimetypes.best == "application/json")
+    same_site = urlsplit(referrer).netloc == request.host if referrer else False
+    if request.method == "POST" and current_user.is_authenticated and same_site and not wants_json:
+        flash(getattr(error, "description", None) or "That request could not be completed.", "error")
+        return redirect(referrer)
+    return error
 
 
 @app.errorhandler(413)
@@ -5727,8 +7075,204 @@ def reset_platform_owner_command():
 @app.cli.command("init-db")
 def init_db_command():
     """Apply additive compatibility migrations and create initial local defaults."""
-    init_db()
+    if db.engine.dialect.name != "postgresql":
+        init_db()
+        print("Database initialization complete.")
+        return
+    # A waiting ALTER TABLE queues every later query on that table behind it, so
+    # live requests stall for as long as a migration waits. Keep each wait short
+    # and retry: every migration step is idempotent and commits as it goes.
+    @event.listens_for(db.engine, "connect")
+    def _migration_lock_timeout(dbapi_connection, _record):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("SET lock_timeout = '5s'")
+        cursor.close()
+        dbapi_connection.commit()  # keep the setting even if a later transaction rolls back
+    db.engine.dispose()
+    attempts = 12
+    for attempt in range(1, attempts + 1):
+        try:
+            init_db()
+            break
+        except OperationalError as exc:
+            if "lock timeout" not in str(exc).lower() or attempt == attempts:
+                raise
+            db.session.rollback()
+            db.session.remove()
+            print(f"Database busy (attempt {attempt}/{attempts}); retrying migrations shortly.")
+            time.sleep(min(30, 2 * attempt))
     print("Database initialization complete.")
+
+
+PUBLIC_DEMO_ROUTES = (
+    # (name, label, route direction, flight direction code, asset stem, points as image fractions x,y)
+    # Kept near the middle of the image: the viewer fills the map with it, trimming its edges (top/bottom on
+    # wide screens, left/right on phones), so each route starts where every screen can see it.
+    ("North elevation sweep", "N1", "West → East", "W-E", "north",
+     [(0.36, 0.3), (0.52, 0.27), (0.68, 0.29), (0.86, 0.32)]),
+    ("West–east site pass", "W2", "West → East", "W-E", "westeast",
+     [(0.34, 0.56), (0.48, 0.5), (0.62, 0.58), (0.76, 0.51), (0.9, 0.55)]),
+    ("Overhead progress orbit", "O3", "Custom path", "Custom", "overhead",
+     [(0.38, 0.38), (0.64, 0.38), (0.7, 0.66), (0.42, 0.7), (0.33, 0.52), (0.38, 0.38)]),
+)
+PUBLIC_DEMO_DATES = (date(2026, 11, 6), date(2026, 11, 13), date(2026, 11, 20))
+PUBLIC_DEMO_BOUNDS = ((40.27314, -76.88930), (40.27566, -76.88490))  # south-west, north-east
+PUBLIC_DEMO_UTILITIES = (  # (type, label, points as image fractions x,y)
+    ("electric", "Primary 13.2 kV · underground", [(0.04, 0.12), (0.62, 0.12), (0.96, 0.18), (0.96, 0.9)]),
+    ("water", "Water main · 8\" DI", [(0.02, 0.74), (0.3, 0.74), (0.3, 0.86), (0.98, 0.86)]),
+    ("sewer", "Sanitary sewer · 10\" PVC", [(0.08, 0.94), (0.55, 0.94), (0.98, 0.97)]),
+    ("gas", "Gas service · 2\" PE", [(0.07, 0.04), (0.07, 0.45), (0.2, 0.52)]),
+    ("telecom", "Fibre / telecom duct", [(0.25, 0.22), (0.92, 0.22)]),
+    ("storm", "Storm drain · 12\" RCP", [(0.16, 0.15), (0.16, 0.9)]),
+)
+
+
+def _public_demo_asset(source, name, workdir):
+    """Copy a demo asset from a local directory or an https base URL into workdir."""
+    target = Path(workdir) / name
+    if source.startswith("https://"):
+        with urlopen(URLRequest(f"{source.rstrip('/')}/{name}", headers={"User-Agent": "CaptureIV-demo-seed"}),
+                     timeout=60) as response, open(target, "wb") as handle:
+            handle.write(response.read())
+    else:
+        target.write_bytes((Path(source) / name).read_bytes())
+    return target
+
+
+def _store_public_demo_file(company_id, path, original):
+    """Store a seed file the same way uploads are stored (private R2 when configured)."""
+    filename = unique_filename(original)
+    destination = UPLOAD_DIR / filename
+    destination.write_bytes(Path(path).read_bytes())
+    try:
+        size, checksum = destination.stat().st_size, sha256_file(destination)
+        if cloud_storage_enabled():
+            object_key = f"companies/{company_id}/{filename}"
+            R2Storage().upload_file(destination, object_key,
+                                    mimetypes.guess_type(original)[0] or "application/octet-stream")
+            destination.unlink(missing_ok=True)
+            filename = R2_FILENAME_PREFIX + object_key
+    except Exception:
+        destination.unlink(missing_ok=True)
+        raise
+    return filename, size, checksum
+
+
+@app.cli.command("seed-public-demo")
+@click.option("--source", required=True, help="Directory or https base URL holding demo-site.jpg and demo-<route>-<n>.mp4")
+@click.option("--reset", is_flag=True, help="Replace the existing live-demo content (the demo stays online until the swap).")
+def seed_public_demo(source, reset):
+    """Create or refresh the public live-demo project behind /demo. Never touches other companies."""
+    import tempfile
+    company = public_demo_company()
+    named = Company.query.filter_by(name=PUBLIC_DEMO_COMPANY).all()
+    if not company and named:
+        raise click.ClickException("A company that isn't the seeded live demo already uses its name; nothing changed.")
+    if company and not reset:
+        click.echo("Live demo already exists; use --reset to refresh it.")
+        return
+    with tempfile.TemporaryDirectory() as workdir:
+        # 1. Fetch every asset before touching the database or storage.
+        site = _public_demo_asset(source, "demo-site.jpg", workdir)
+        clips = {(number, stem): _public_demo_asset(source, f"demo-{stem}-{number}.mp4", workdir)
+                 for number in range(1, len(PUBLIC_DEMO_DATES) + 1) for *_, stem, _ in PUBLIC_DEMO_ROUTES}
+        stored = []
+        old_files = []
+        try:
+            if not company:
+                plan = SubscriptionPlan.query.filter_by(name="Demo - Non-billable").first()
+                if not plan:
+                    plan = SubscriptionPlan(name="Demo - Non-billable", monthly_amount_cents=0, project_limit=1,
+                                            employee_limit=2, storage_limit_bytes=1024 ** 3, active=False,
+                                            custom_pricing=True,
+                                            description="Private demonstration workspace. No Stripe customer, subscription, or payment is created.",
+                                            features_json=json.dumps(list(DEFAULT_PLAN_FEATURES), separators=(",", ":")))
+                    db.session.add(plan)
+                    db.session.flush()
+                company = Company(name=PUBLIC_DEMO_COMPANY, status="active", is_demo=True,
+                                  storage_limit_bytes=1024 ** 3, project_limit=1, employee_limit=2)
+                db.session.add(company)
+                db.session.flush()
+                db.session.add(CompanySubscription(company_id=company.id, plan_id=plan.id, status="trialing",
+                                                   billing_interval="monthly", current_period_start=now_utc()))
+                owner = User.query.filter_by(username=PUBLIC_DEMO_OWNER_EMAIL).first()
+                if owner:
+                    raise click.ClickException("The live-demo account belongs to another company; nothing changed.")
+                owner = User(username=PUBLIC_DEMO_OWNER_EMAIL, email=PUBLIC_DEMO_OWNER_EMAIL,
+                             name="Capture IV demo team", email_verified=False, active=False)
+                owner.set_password(secrets.token_urlsafe(40))  # never used: the account can't sign in
+                db.session.add(owner)
+                db.session.flush()
+                db.session.add(CompanyMembership(company_id=company.id, user_id=owner.id,
+                                                 role="company_admin", status="disabled"))
+            owner = User.query.filter_by(username=PUBLIC_DEMO_OWNER_EMAIL).one()
+            # 2. Rows to replace, collected before the new ones are added.
+            replaced = [row for model in (ProjectFlightPath, Flight, ProjectSiteMap, ProjectSiteSetup, ProjectUtilityLine)
+                        for row in model.query.filter_by(company_id=company.id).all()]
+            old_files = [row.filename for row in replaced if getattr(row, "filename", None)]
+            for row in replaced:
+                db.session.delete(row)
+            db.session.flush()
+            # 3. Store the new files and add the new rows.
+            (south, west), (north, east) = PUBLIC_DEMO_BOUNDS
+            to_latlng = lambda x, y: [round(north - y * (north - south), 6), round(west + x * (east - west), 6)]
+            filename, size, _ = _store_public_demo_file(company.id, site, "riverside-commons-site.jpg")
+            stored.append(filename)
+            db.session.add(ProjectSiteMap(company_id=company.id, project=PUBLIC_DEMO_PROJECT, filename=filename,
+                                          original_filename="riverside-commons-site.jpg", file_size=size))
+            db.session.add(ProjectSiteSetup(company_id=company.id, project=PUBLIC_DEMO_PROJECT, module="image",
+                                            center_lat=(north + south) / 2, center_lng=(east + west) / 2, zoom=17,
+                                            locked=True, image_bounds_json=json.dumps([[south, west], [north, east]])))
+            for number, flown in enumerate(PUBLIC_DEMO_DATES, start=1):
+                for name, label, route_direction, code, stem, points in PUBLIC_DEMO_ROUTES:
+                    original = f"{stem}-{flown:%Y%m%d}.mp4"
+                    filename, size, checksum = _store_public_demo_file(company.id, clips[(number, stem)], original)
+                    stored.append(filename)
+                    flight = Flight(company_id=company.id, flight_id=f"DEMO-{flown:%Y%m%d}-{label}", date=flown,
+                                    direction=code, title=name, filename=filename, original_filename=original,
+                                    file_size=size, uploaded_by=owner.id, project=PUBLIC_DEMO_PROJECT,
+                                    area="Riverside Commons", tags=json.dumps(["Sample"]),
+                                    checksum_sha256=checksum, status="ready", duration="0:20")
+                    db.session.add(flight)
+                    db.session.flush()
+                    db.session.add(ProjectFlightPath(company_id=company.id, project=PUBLIC_DEMO_PROJECT, date=flown,
+                                                     name=name, label=label, direction=route_direction,
+                                                     points=json.dumps([to_latlng(x, y) for x, y in points]),
+                                                     flight_id=flight.id))
+            for kind, label, points in PUBLIC_DEMO_UTILITIES:
+                db.session.add(ProjectUtilityLine(company_id=company.id, project=PUBLIC_DEMO_PROJECT, utility_type=kind,
+                                                  label=label, points=json.dumps([to_latlng(x, y) for x, y in points])))
+            # The share keeps its link and code across refreshes.
+            access = ProjectAccess.query.filter_by(company_id=company.id, project=PUBLIC_DEMO_PROJECT).first()
+            if not access:
+                code = next((c for c in ("DEMO", *(secrets.token_hex(2).upper() for _ in range(50)))
+                             if not ProjectAccess.query.filter_by(code=c).first()), None)
+                if not code:
+                    raise click.ClickException("Could not allocate a code for the live demo.")
+                access = ProjectAccess(company_id=company.id, project=PUBLIC_DEMO_PROJECT, code=code,
+                                       share_token=secrets.token_urlsafe(32))
+                db.session.add(access)
+            access.access_keyword, access.access_mode = access.access_keyword or secrets.token_urlsafe(18), "code"
+            access.allow_overview, access.allow_media, access.allow_documents = False, True, False
+            access.allow_flight_scans, access.allow_walkthrough = True, False
+            access.expires_at, access.revoked_at, access.code_attempts = None, None, 0
+            # 4. One commit swaps old content for new; the demo is never half-built.
+            db.session.commit()
+        except BaseException:
+            db.session.rollback()
+            for filename in stored:
+                try:
+                    delete_stored_file(filename)
+                except Exception:
+                    app.logger.exception("Could not remove a live-demo file after a failed seed")
+            raise
+    for filename in old_files:
+        try:
+            delete_stored_file(filename)
+        except Exception:
+            app.logger.exception("Could not remove a replaced live-demo file")
+    click.echo(f"Live demo ready: {len(PUBLIC_DEMO_DATES) * len(PUBLIC_DEMO_ROUTES)} flights. "
+               f"Open {(app.config.get('PUBLIC_APP_URL') or '').rstrip('/')}/demo")
 
 
 @app.cli.command("configure-basic-billing")
@@ -5768,6 +7312,15 @@ def configure_basic_billing(monthly_price_id, annual_price_id):
 # The site walkthrough viewer lives in its own module and is granted per company.
 from walkthrough import create_walkthrough_blueprint  # noqa: E402
 app.register_blueprint(create_walkthrough_blueprint(sys.modules[__name__]))
+from media_library import create_media_library_blueprint  # noqa: E402
+app.register_blueprint(create_media_library_blueprint(sys.modules[__name__]))
+from project_scans import create_project_scans_blueprint  # noqa: E402
+project_scans_blueprint = create_project_scans_blueprint(sys.modules[__name__])
+app.register_blueprint(project_scans_blueprint)
+from media_library import ViewerSessionInterface  # noqa: E402
+# The public viewer host gets its own session cookie (name and signing salt), so a
+# viewer session can never be presented to the platform or the other way round.
+app.session_interface = ViewerSessionInterface()
 
 
 if __name__ == "__main__":

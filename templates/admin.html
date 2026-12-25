@@ -1,6 +1,6 @@
 {% extends 'base.html' %}
 {% block title %}Admin{% endblock %}
-{% block head_extra %}<link rel="stylesheet" href="{{ url_for('static', filename='admin-console.css') }}?v=2">{% endblock %}
+{% block head_extra %}<link rel="stylesheet" href="{{ url_for('static', filename='admin-console.css') }}?v=3">{% endblock %}
 {% block content %}
 {% set client_sees = [] %}
 {% if features.flight_scans %}{% set _ = client_sees.append('drone footage') %}{% endif %}
@@ -11,7 +11,7 @@
     <div><p class="eyebrow">CONTROL ROOM</p><h1>Administration</h1>
       <p class="muted">Client access, team members and project files{% if nav_company %} for {{ nav_company.name }}{% endif %}.</p></div>
     <div class="quick-actions">
-      {% if features.flight_scans %}<a class="button primary small" href="{{ url_for('upload') }}">＋ Upload footage</a>{% endif %}
+      {% if features.flight_scans %}<a class="button primary small" href="{{ url_for('site_capture') if features.site_maps else url_for('upload') }}{{ '#uploads' if features.site_maps else '' }}">＋ Upload footage</a>{% endif %}
       {% if features.site_maps %}<a class="button secondary small" href="{{ url_for('site_capture') }}">Site capture</a>{% endif %}
       {% if nav_services.walkthrough %}<a class="button secondary small" href="{{ url_for('walkthrough.index') }}">Walkthrough setup</a>{% endif %}
     </div>
@@ -31,13 +31,14 @@
   {% if features.viewer_links %}
   <section class="console-section project-access-panel" id="project-access">
     <div class="section-head"><div><h2>Client access</h2>
-      <p class="muted">Each project gets a share link and a four-letter code. Clients get a read-only view{% if client_sees %} of {{ client_sees|join(', ') }}{% endif %} — never documents or editing.</p></div></div>
+      <p class="muted">Each project gets a unique, expiring share link opened with the access code you set — it locks after 5 wrong codes. Add specific emails to also let those clients “Continue with Google.” Clients get a read-only view{% if client_sees %} of {{ client_sees|join(', ') }}{% endif %} — never documents or editing.</p></div></div>
     <details class="subtle-card new-viewer-project"{% if not project_names %} open{% endif %}><summary>＋ New project and client code</summary>
       <form method="post" action="{{ url_for('create_project_access') }}"><input type="hidden" name="_csrf" value="{{ csrf_token() }}">
         <div class="field-grid">
           <label for="new-viewer-project-name">Project name<input id="new-viewer-project-name" name="project" maxlength="160" placeholder="e.g. Harbor Street Offices" required></label>
-          <label>Client emails for weekly codes (optional)<input type="text" name="client_emails" autocomplete="off" placeholder="client@example.com, another@example.com"><span class="field-hint">Emailed only after SMTP is configured.</span></label>
-          <label>Code expires on (optional)<input type="date" name="expires_on"></label>
+          <label>Access code<input type="text" name="access_keyword" maxlength="80" autocomplete="off" placeholder="e.g. HarborStreet25" required><span class="field-hint">Visitors enter this on the link to open the share. The link locks after 5 wrong codes.</span></label>
+          <label>Allowed emails for Google sign-in (optional)<input type="text" name="client_emails" autocomplete="off" placeholder="client@example.com, another@example.com"><span class="field-hint">Listed addresses can also open the share with “Continue with Google,” and get an invite email. Leave blank for code-only access.</span></label>
+          <label>Link expires on (optional)<input type="date" name="expires_on"><span class="field-hint">Defaults to 14 days from today.</span></label>
         </div>
         <button class="button primary small">Create project and code</button>
       </form>
@@ -49,7 +50,7 @@
           <div class="access-name"><strong>{{ project_name }}</strong>
             <span>{% if access and access.revoked_at %}Access revoked{% elif access and access.expires_at and access.expires_at <= current_time %}Link expired{% elif access and access.expires_at %}Active · expires {{ access.expires_at.strftime('%b %d, %Y') }}{% elif access %}Active viewer link{% else %}Not shared yet{% endif %}</span></div>
           {% if live %}
-          <code class="code-chip access-code-label" aria-label="Client code">{{ access.code }}</code>
+          <code class="code-chip access-code-label" aria-label="Client access code" title="The code clients enter">{{ access.access_keyword or access.code }}</code>
           <a class="button secondary small" target="_blank" rel="noopener" href="{{ url_for('shared_project',token=access.share_token) }}">Open viewer ↗</a>
           <button class="button secondary small copy-link" type="button" data-link="{{ url_for('shared_project',token=access.share_token,_external=True) }}">Copy link</button>
           {% endif %}
@@ -57,9 +58,14 @@
         <details{% if not access %} open{% endif %}><summary>{% if live %}Code settings &amp; renewal{% else %}Create a client code{% endif %}</summary>
           <form method="post" action="{{ url_for('create_project_access') }}" class="subtle-card"><input type="hidden" name="_csrf" value="{{ csrf_token() }}"><input type="hidden" name="project" value="{{ project_name }}">
             <div class="field-grid">
-              <label class="viewer-expiry">Client emails for weekly codes<input type="text" name="client_emails" autocomplete="off" value="{{ access.client_emails if access else '' }}" placeholder="client@example.com, another@example.com"><span class="field-hint">Emailed only after SMTP is configured.</span></label>
-              <label class="viewer-expiry">Code expires<input type="date" name="expires_on" value="{{ access.expires_at.strftime('%Y-%m-%d') if access and access.expires_at else '' }}"></label>
+              <label class="viewer-expiry">Access code<input type="text" name="access_keyword" maxlength="80" autocomplete="off" value="{{ access.access_keyword if access else '' }}" placeholder="e.g. HarborStreet25" required></label>
+              <label class="viewer-expiry">Allowed emails for Google<input type="text" name="client_emails" autocomplete="off" value="{{ access.client_emails if access else '' }}" placeholder="client@example.com, another@example.com"><span class="field-hint">These addresses can also “Continue with Google.” Blank = code only.</span></label>
+              <label class="viewer-expiry">Link expires<input type="date" name="expires_on" value="{{ access.expires_at.strftime('%Y-%m-%d') if access and access.expires_at else '' }}"></label>
             </div>
+            <fieldset class="share-tab-choices"><legend>Tabs this client sees</legend><input type="hidden" name="tabs_form" value="1">
+              {% for field, label, hint in [('allow_flight_scans','Flight Scans','Site map, drone routes and flight videos'),('allow_media','Media','All project videos and photos'),('allow_walkthrough','Site walkthrough','360° walkthrough captures')] %}<label class="share-tab-choice"><input type="checkbox" name="{{ field }}" value="on" {% if not access or access[field] %}checked{% endif %}><span><strong>{{ label }}</strong><small>{{ hint }}</small></span></label>{% endfor %}
+              <span class="field-hint">Changing only the tabs keeps the same link and code.</span>
+            </fieldset>
             <div class="form-actions">
               <button class="button {% if access and not access.revoked_at %}secondary{% else %}primary{% endif %} small">{% if access and not access.revoked_at %}Save / renew code{% else %}Create access code{% endif %}</button>
               <span class="field-hint">Renewing issues a new code and link; the old ones stop working.</span>

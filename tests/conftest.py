@@ -19,3 +19,20 @@ import os
 
 os.environ.setdefault("DATABASE_URL", "sqlite:///:memory:")
 os.environ.setdefault("SECRET_KEY", "test-only-secret")
+
+
+import pytest
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _fresh_rate_limits_per_module():
+    """Every test module shares one in-memory database in this process. Rate-limit rows written by
+    one module's sign-in/share tests would otherwise trip 429s in whichever module runs next."""
+    import app as portal
+    with portal.app.app_context():
+        try:
+            portal.RateLimitEvent.query.delete()
+            portal.db.session.commit()
+        except Exception:  # tables not created yet: nothing to clear
+            portal.db.session.rollback()
+    yield

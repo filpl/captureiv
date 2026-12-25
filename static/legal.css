@@ -1,3 +1,11 @@
+@font-face {
+  font-family: 'Manrope';
+  font-style: normal;
+  font-weight: 400 800;
+  font-display: swap;
+  src: url(/static/fonts/manrope-latin.woff2) format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 /* Capture IV legal and policy pages */
 :root { --ink: #0b1530; --text: #334155; --muted: #64748b; --line: #dbe3ef; --blue: #2563eb; --bg: #f5f7fb; }
 * { box-sizing: border-box; }
@@ -6,8 +14,7 @@ body.legal-page { margin: 0; background: var(--bg); color: var(--text); font: 16
 .skip-link:focus { left: 12px; z-index: 10; }
 a { color: var(--blue); }
 .legal-top { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 28px; padding: 18px clamp(16px, 4vw, 48px); background: #fff; border-bottom: 1px solid var(--line); }
-.legal-brand { color: var(--ink); font: 800 20px/1 Manrope, Inter, system-ui, sans-serif; letter-spacing: -.03em; text-decoration: none; }
-.legal-brand span { color: var(--blue); }
+.legal-brand { color: var(--ink); text-decoration: none; display: inline-flex; }
 .legal-top nav { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 14px; }
 .legal-top nav a { color: var(--text); text-decoration: none; }
 .legal-top nav a[aria-current="page"] { color: var(--blue); font-weight: 600; }
