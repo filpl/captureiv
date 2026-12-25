@@ -906,3 +906,15 @@ body:has(.home-hero) .nav:not(.is-scrolled):has(.nav-links.open) .nav-links a:no
 .nav .nav-actions a.button.demo-button:hover{background:#1f7bff12 !important;border-color:#1668e6 !important}
 body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions a.button.demo-button{color:#fff !important;border-color:#ffffffb3 !important;background:#0b15302e !important;text-shadow:0 1px 2px #0009}
 body:has(.home-hero) .nav:not(.is-scrolled) .nav-actions a.button.demo-button:hover{background:#ffffff1f !important;border-color:#fff !important}
+/* Software page "Two ways to capture": text fades in line by line, screenshots slide in from their side. */
+.capture-split:not(.capture-light) .capture-copy.motion-reveal{opacity:1;transform:none;filter:none}
+.capture-split:not(.capture-light) .capture-copy.motion-reveal>*,.capture-split:not(.capture-light) .capture-copy.motion-reveal li{opacity:0;transform:translateY(16px);transition:opacity .6s cubic-bezier(.2,.7,.25,1),transform .6s cubic-bezier(.2,.7,.25,1)}
+.capture-split:not(.capture-light) .capture-copy.motion-reveal.is-visible>*,.capture-split:not(.capture-light) .capture-copy.motion-reveal.is-visible li{opacity:1;transform:none}
+.capture-split:not(.capture-light) .capture-copy.motion-reveal>ul{opacity:1;transform:none}
+.capture-copy.is-visible>:nth-child(1){transition-delay:0ms}.capture-copy.is-visible>:nth-child(2){transition-delay:90ms}.capture-copy.is-visible>:nth-child(3){transition-delay:180ms}.capture-copy.is-visible>:nth-child(4){transition-delay:260ms}.capture-copy.is-visible>:nth-child(5){transition-delay:340ms}.capture-copy.is-visible>:nth-child(6){transition-delay:600ms}
+.capture-copy.is-visible li:nth-child(1){transition-delay:360ms}.capture-copy.is-visible li:nth-child(2){transition-delay:430ms}.capture-copy.is-visible li:nth-child(3){transition-delay:500ms}.capture-copy.is-visible li:nth-child(4){transition-delay:570ms}.capture-copy.is-visible li:nth-child(5){transition-delay:640ms}
+.capture-split:not(.capture-light) .capture-row:not(.reverse) .capture-shot.motion-reveal{transform:translateX(56px) scale(.98)}
+.capture-split:not(.capture-light) .capture-row.reverse .capture-shot.motion-reveal{transform:translateX(-56px) scale(.98)}
+.capture-split:not(.capture-light) .capture-row .capture-shot.motion-reveal.is-visible{transform:none}
+@media(max-width:760px){.capture-split:not(.capture-light) .capture-row .capture-shot.motion-reveal{transform:translateY(28px)}}
+@media(prefers-reduced-motion:reduce){.capture-split .capture-copy.motion-reveal>*,.capture-split .capture-copy.motion-reveal li{opacity:1 !important;transform:none !important;transition:none !important}}
