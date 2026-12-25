@@ -513,6 +513,7 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertNotIn(b">Media</a>", page.data)
         self.assertIn(b"A project", page.data)
+        self.assertNotIn(b"demo-tour.js", page.data)       # the guided tour is for the public demo only
         self.assertEqual(viewer.get(f"/share/{token}?tab=media").status_code, 302)
         # No tabs ticked is refused.
         admin.post("/admin/projects/access", data=base)
@@ -1561,6 +1562,7 @@ class TenantIsolationTests(unittest.TestCase):
         self.assertEqual(page.status_code, 200)
         self.assertIn(b"Live demo", page.data)
         self.assertIn(b"/demo", page.data)                 # share box hands out the demo link
+        self.assertIn(b"demo-tour.js", page.data)          # guided pointer tour loads on the demo
         self.assertNotIn(b'id="share-code"', page.data)    # never the project's access code
         # The demo grants nothing else: no workspace pages and no other company's share.
         self.assertEqual(client.get("/dashboard").status_code, 302)
